@@ -146,7 +146,30 @@ object CPU {
     // The golden model reports the one it meets first as it processes the instruction step by step
     // (bootcamp riscv/DESIGN.md), and co-simulation compares the cause: an earlier stage wins
     // below, and within a stage the order is yours to get right (handout §T1.7).
-    ?
+    // Stage 0: Fetch（取指錯誤：位址沒有對應任何裝置，或讀取發生匯流排錯誤）
+    stage_cause(0) := Mux(fetch.io.fetch_fault, HaltCause.BadAddress, HaltCause.Running)
+
+    // Stage 1: Decode（解碼錯誤：非法指令、ECALL、EBREAK）
+    stage_cause(1) := MuxCase(
+      HaltCause.Running,
+      Seq(
+        !d.legal -> HaltCause.Illegal,
+        d.ecall  -> HaltCause.Ecall,
+        d.ebreak -> HaltCause.Ebreak
+      )
+    )
+
+    // Stage 2: Execute（執行錯誤：跳轉目標位址未 4-byte 對齊）
+    stage_cause(2) := Mux(target_misaligned, HaltCause.Misaligned, HaltCause.Running)
+
+    // Stage 3: Memory Access（記憶體存取錯誤：先檢查位址對齊，再檢查匯流排是否存取到空位址）
+    stage_cause(3) := MuxCase(
+      HaltCause.Running,
+      Seq(
+        memory.io.misaligned -> HaltCause.Misaligned,
+        memory.io.fault      -> HaltCause.BadAddress
+      )
+    )
 
     // the cause of the first stage that has one (the last stage's, `Running` or not, if none before it has)
     PriorityMux(stage_cause.map(_ =/= HaltCause.Running), stage_cause)
@@ -181,7 +204,16 @@ object CPU {
     // meaning that `TrapRetire` (common/Sim.scala) and the bootcamp's `riscv.RetireInfo` give the
     // fields. The golden model compares every field of every record; the stages report most of
     // them already (handout §T1.7).
-    ?
+    when(!halts) {
+      r.nextPc   := fetch.io.next_pc
+      r.rd       := write_back.io.retire_rd
+      r.rdValue  := write_back.io.retire_value
+      r.mem.valid      := memory.io.access
+      r.mem.bits.write := memory.io.access && d.store
+      r.mem.bits.addr  := alu_result
+      r.mem.bits.bytes := memory.io.access_bytes
+      r.mem.bits.data  := memory.io.access_data
+    }
     r
   }
 }
