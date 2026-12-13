@@ -1,0 +1,37 @@
+{
+ "schema": 2,
+ "student": "P76154626",
+ "email": "xiaoh7205@gmail.com",
+ "head": "697692a3bfd17e5c90c4e3acb0fce14c46c59d3c",
+ "base": "cac8a96ce4a35c8754f85b6d3858fe428bfb78c3",
+ "upstream": "cac8a96ce4a35c8754f85b6d3858fe428bfb78c3",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala"
+ ],
+ "change_sha256": "db8076542d34a9dbd93d2bf496ff352644052b80f1054e831ce9be0569e55fda",
+ "questions": [
+  {
+   "file": "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+   "line": 60,
+   "exercise": "1.1",
+   "quote": "  when(io.commit) {",
+   "prompt": "Why is it written this way and not in a similar way (another operator, width, condition or order)? What would go wrong with the other one?",
+   "answer": "`io.commit` is true only when the instruction is fetched, any data memory access is done (`memory.io.done`), and it does not halt (`!halts`).\nUsing `io.active` or `io.inst_valid` instead would advance `pc` prematurely when stalling for a slow device (like UART) or on a halting instruction, violating the rule that stalled/halting instructions leave `pc` unchanged."
+  },
+  {
+   "file": "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+   "line": 211,
+   "exercise": "1.10",
+   "quote": "      r.mem.valid      := memory.io.access",
+   "prompt": "Why is it written this way and not in a similar way (another operator, width, condition or order)? What would go wrong with the other one?",
+   "answer": "`memory.io.access` is true only when the core is active, the instruction is a load or store (`d.load || d.store`), and the address is properly aligned (`!memory.io.misaligned`).\nIf we wrote `d.load || d.store` instead, a misaligned load/store (which never issues a bus request) would falsely report `r.mem.valid = true`. If we used `memory.io.done`, non-memory instructions (where `done` is immediately true) would falsely report a memory access."
+  }
+ ],
+ "answered_at": "2026-12-14T00:57:30+0800"
+}
