@@ -1,0 +1,34 @@
+{
+ "schema": 2,
+ "student": "P76154626",
+ "email": "xiaoh7205@gmail.com",
+ "head": "82992be0e2d016cc9d7cfe69aeed34f4c10821cd",
+ "base": "697692a3bfd17e5c90c4e3acb0fce14c46c59d3c",
+ "upstream": "f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594",
+ "files": [
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala"
+ ],
+ "change_sha256": "de5a2412a0271ff06ff89876bac44926f0ee651b89dc00b221b61760a06447cf",
+ "questions": [
+  {
+   "file": "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+   "line": 226,
+   "exercise": "2.1",
+   "quote": "    ControlRow(rdWrite = true, rdSource = Some(ResultSource.Div), divOp = Some(op))",
+   "prompt": "Give one input for which this line matters and the value it produces then. Which test or program of the task fails if the line is wrong, and how?",
+   "answer": "Input: A division instruction like `div x3, x1, x2` (machine code `0x0220c1b3`, `funct3 = 100`).\nValue produced: Sets `rd_write = true`, `rd_source = ResultSource.Div`, and `div_op = DivOp.Div` so the CPU waits for the divider, selects `divider.io.resp.bits`, and writes the quotient to `x3`.\nFailing test and how it fails: `DecodeSpec` and `CPUSpec` (the `rv32um` `div`/`divu`/`rem`/`remu` tests) fail—either `rd` is not updated (`rdWrite`), the CPU skips stalling/picking the divider output (`rdSource`), or the divider runs the wrong operation (`divOp`), causing a register mismatch against Spike."
+  },
+  {
+   "file": "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+   "line": 216,
+   "exercise": "2.5",
+   "quote": "  when(io.kill) {",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "What it decides: It gives `io.kill` highest priority over normal state transitions so that any in-progress division is aborted and the FSM resets back to `DivState.Idle` (or stays in `Idle` if already idle).\nWhich clock cycle it matters: Its value matters on the rising clock edge of any cycle in which `io.kill` is high (particularly while `state` is `Setup`, `Iterate`, or `Finish`), taking effect in the very next cycle when `state` becomes `DivState.Idle`.\nSignal that reads it: The `state` register reads this update on the next clock edge, which in turn drives `io.req.ready` (high in `Idle`) and `io.busy` (low in `Idle`) in the following cycle."
+  }
+ ],
+ "answered_at": "2026-12-15T23:29:39+0800"
+}
