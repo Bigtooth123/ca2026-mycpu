@@ -356,10 +356,12 @@ class CsrFile(mtvecReset: Long = 0x80000000L) extends Module {
   // is the one the specification ranks highest; when none can, the cause is not looked at
   // (Privileged spec §3.1.9, "Machine Interrupt Registers", for the condition and the priority
   // order; §3.1.6.1 for the global enable; §3.3.3 for what ends a WFI; handout §T3.3).
-  val eligible = mip & mie
-  io.irq.wake  := eligible.orR
+  val mei_eligible = mip(Mei) && mie(Mei)
+  val msi_eligible = mip(Msi) && mie(Msi)
+  val mti_eligible = mip(Mti) && mie(Mti)
+  io.irq.wake  := mei_eligible || msi_eligible || mti_eligible
   io.irq.valid := io.irq.wake && mstatus_mie
-  irq_cause    := Mux(eligible(Mei), Mei.U, Mux(eligible(Msi), Msi.U, Mti.U))
+  irq_cause    := Mux(mei_eligible, Mei.U, Mux(msi_eligible, Msi.U, Mti.U))
   io.irq.cause := irq_cause
 
   // ---- trap return and trap entry (T3-02)
