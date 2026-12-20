@@ -1,0 +1,52 @@
+{
+ "schema": 2,
+ "student": "P76154626",
+ "email": "xiaoh7205@gmail.com",
+ "head": "45417a685060ba46e9897b480275d6b5d0399734",
+ "base": "96d8206c30c370161fa6698bdb3d6cb570855bd6",
+ "upstream": "2fa9cfd9968dbf0dc6e327660d382062180373a6",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CPU.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/Clint.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/CPU.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Fetch.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Hazard.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Stage.scala",
+  "software/programs/quiz-arith/routines.S",
+  "software/programs/quiz-enc/routines.S",
+  "software/programs/quiz-nn/routines.S",
+  "software/programs/quiz-sine/routines.S"
+ ],
+ "change_sha256": "8f3f1972411b3577c17f298c29bca0ccfca0a31de9b88a5480592debe71cc0ee",
+ "questions": [
+  {
+   "file": "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+   "line": 377,
+   "exercise": "3.2",
+   "quote": "    mstatus_mpie := true.B",
+   "prompt": "Give one input for which this line matters and the value it produces then. Which test or program of the task fails if the line is wrong, and how?",
+   "answer": "Input: A committed `mret` (`mret_taken = true`) when `mstatus_mpie` was `0` (false). This line sets `mstatus_mpie` back to `1` (`true.B`) as required by the RISC-V Privileged spec §3.1.6.1. If this line is wrong (e.g., `mstatus_mpie` stays `0`), `T3TrapSpec` or cosimulation fails because `mstatus` has the wrong `MPIE` bit (0 instead of 1) after `mret`, and a subsequent `mret` would wrongly disable `MIE`."
+  },
+  {
+   "file": "software/programs/quiz-sine/routines.S",
+   "line": 24,
+   "exercise": null,
+   "quote": "    srai    t1, t0, 31",
+   "prompt": "What is this instruction for in your routine, and what would one call cost (more or fewer cycles, and why) without it?",
+   "answer": "`srai t1, t0, 31` replicates the sign bit of `t0` (originally bit 10 of `a0`, the mirror/quadrant bit) into all 32 bits of `t1`, producing a branchless mask: `0x00000000` when bit 10 is 0, or `0xffffffff` (-1) when bit 10 is 1. Together with `xor t0, t0, t1` and `sub t0, t0, t1`, it conditionally negates `t0` (mirroring the angle via two's complement) without a conditional branch. Without it, you would need a conditional branch (e.g., `bgez` / `bltz` and `neg`) to skip or perform the negation; on a pipeline CPU, taking that branch would trigger a flush (1–2 bubble cycles on `EarlyBranch`/`Forward`/`Stall`), making one call cost more cycles when the branch is taken (and losing the constant-time, branchless execution)."
+  }
+ ],
+ "answered_at": "2026-12-20T15:35:08+0800"
+}
