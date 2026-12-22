@@ -362,7 +362,8 @@ class CPU(
   causes.target_misaligned := mm.misaligned
   causes.target            := mm.target
   causes.misaligned        := memory.io.misaligned
-  causes.fault             := memory.io.fault
+  // the answer can come after the request was accepted, when `access` is already low
+  causes.fault             := memory.io.fault || (req_sent && io.dmem.resp.valid && io.dmem.resp.bits.error)
   causes.store             := mm.d.store
   causes.addr              := mm.addr
   val exception = mycpu.csrtrap.CPU.exception(causes)
