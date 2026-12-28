@@ -1,0 +1,57 @@
+{
+ "schema": 2,
+ "student": "P76154626",
+ "email": "xiaoh7205@gmail.com",
+ "head": "02fde37cbc1965d8263f5254edae223f9f3a7b05",
+ "base": "2fa9cfd9968dbf0dc6e327660d382062180373a6",
+ "upstream": "2fa9cfd9968dbf0dc6e327660d382062180373a6",
+ "files": [
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/CPU.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/DataBus.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/Execute.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionDecode.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/InstructionFetch.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/MemoryAccess.scala",
+  "1-single-cycle/src/main/scala/mycpu/singlecycle/WriteBack.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Decode.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Divider.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Execute.scala",
+  "2-rv32im/src/main/scala/mycpu/rv32im/Multiplier.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CPU.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/Clint.scala",
+  "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/CPU.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Fetch.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Hazard.scala",
+  "4-pipeline/src/main/scala/mycpu/pipeline/Stage.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteChecker.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteMaster.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteSlave.scala",
+  "5-soc/src/main/scala/mycpu/soc/Axi4LiteXbar.scala",
+  "5-soc/src/main/scala/mycpu/soc/Vga.scala",
+  "software/programs/quiz-arith/routines.S",
+  "software/programs/quiz-enc/routines.S",
+  "software/programs/quiz-nn/routines.S",
+  "software/programs/quiz-sine/routines.S"
+ ],
+ "change_sha256": "72dd0c0e3a7dc01c01d781b5f18bef327bde609986b881a4604218895b815c55",
+ "questions": [
+  {
+   "file": "5-soc/src/main/scala/mycpu/soc/Vga.scala",
+   "line": 270,
+   "exercise": "5.8",
+   "quote": "    swap_count   := swap_count + 1.U",
+   "prompt": "Give one input for which this line matters and the value it produces then. Which test or program of the task fails if the line is wrong, and how?",
+   "answer": "Input: A write of 1 to CTRL.swap sets swap_pending = true, followed by a cycle where vblank_start is true.\nValue produced: swap_count increments by 1 (e.g., 0 to 1) in that cycle to record the completed swap.\nFailing test/program: VgaSpec (or a display program polling swap_count) fails its swap_count assertion or hangs waiting for the count to change even though front flips."
+  },
+  {
+   "file": "3-csr-trap/src/main/scala/mycpu/csrtrap/CsrFile.scala",
+   "line": 415,
+   "exercise": "3.2",
+   "quote": "    mstatus_mie      := false.B",
+   "prompt": "What does this line decide, and in which clock cycle does its value matter? Name a signal that reads it.",
+   "answer": "What it decides: It disables global machine-mode interrupts (clears mstatus.MIE to 0) when entering a trap, so the trap handler is not immediately re-interrupted before saving state like mepc and mcause.\nClock cycle it matters: Starting the cycle immediately after trap_taken (while entering and running the trap handler) until mret restores mstatus.MIE or software writes mstatus.\nSignal that reads it: The interrupt-enable check signal (e.g., take_interrupt / interrupt logic checking mstatus_mie && (mip & mie).orR), as well as the CSR read value of mstatus."
+  }
+ ],
+ "answered_at": "2026-12-29T01:23:23+0800"
+}
