@@ -243,3 +243,43 @@ Results:
 * `tx_port.h` line 91 includes `../../common/tx_port_riscv32_common.h`, as the specification says, and that header is in the copied `ports/risc-v32/common`.
 * The copied set is enough to compile the kernel: all 185 C files of `common/src` compile with `riscv-none-elf-gcc -c -march=rv32im_zicsr -mabi=ilp32 -ffreestanding -Ibuild/threadx/src/common/inc -Ibuild/threadx/src/ports/risc-v32/gnu/inc`. This is a compile check only. Nothing is linked or run yet.
 * The board example that item 3 starts from is `externals/threadx/ports/risc-v32/gnu/example_build/qemu_virt/`. It is not copied, because the board code is my own under `software/threadx/mycpu/`.
+
+## Stage 0, item 3, step 1: a first program boots on MyCPU (2026-12-30)
+
+I read the board example `externals/threadx/ports/risc-v32/gnu/example_build/qemu_virt/` and compared it with the C runtime of the course. Its CLINT addresses (`mtime` at `+0xBFF8`, `mtimecmp` at `+0x4000`) and the split 32-bit `mtimecmp` write are the same as on MyCPU, so `timer.c` will need almost no change. Its NS16550 UART driver and its PLIC driver do not fit: MyCPU has a different UART register file and no PLIC, so console output and exit go through SimCtrl (`PUTC` at `0x1000_1004`, `EXIT` at `0x1000_1000`).
+
+New files under `software/threadx/mycpu/`:
+
+* `start.S` sets `gp` and `sp`, clears `.bss`, calls `main` and writes its return value to SimCtrl `EXIT`.
+* `link.ld` puts `.text.start` at `0x8000_0000`, then `.rodata`, `.data`, `.sdata` and `.bss`. The section `.pools` sits at `0x8010_0000` (NOLOAD) with two `ASSERT`s: the program must end below `0x8010_0000` and the pools must fit in 16 KiB. `_end` is `0x8010_4000`, so ThreadX will take its first free memory above the pools. The stack is the top 64 KiB of the 4 MiB RAM.
+* `boot_test.c` prints `boot ok` through `PUTC` and returns 0. It is only a check of the two files above and will be replaced.
+
+Results:
+
+* It builds with `riscv-none-elf-gcc -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -static -T link.ld`. The section headers show `.text` at `0x80000000` and `.pools` at `0x80100000`.
+* On the T5 simulator (`build/t5-forward/Vsim +elf=... +max-cycles=100000`) it prints `boot ok`, reports `cycles=131 instret=62` and exits with code 0.
+* Nothing from ThreadX is linked yet. The next steps are `timer.c`, `tx_initialize_low_level.S` and `trap.c`, then a single thread.
+
+How the program runs and where the output goes:
+
+```
+1. Build: start.S + boot_test.c + link.ld  ->  boot.elf
+   (.text at 0x8000_0000, _start is the first function)
+
+2. Vsim starts with +elf=boot.elf
+   The harness writes the code into the simulated RAM (from 0x8000_0000).
+   The core resets with pc = 0x8000_0000.
+
+3. The core executes 62 instructions:
+   _start:  set gp, set sp = 0x8040_0000, clear .bss (empty here)
+            -> call main
+   main:    loop over 'b','o','o','t',' ','o','k','\n'
+            -> store each byte to 0x1000_1004 (SimCtrl PUTC)
+            -> return 0
+   _start:  store a0 (= 0) to 0x1000_1000 (SimCtrl EXIT)
+            -> spin
+
+4. The harness sees the write to EXIT and stops; its exit code is 0.
+```
+
+The core prints nothing itself. Each store to `PUTC` crosses the T5 bus to SimCtrl, which raises `io_putc_valid`; `sim/main.cpp` (the Verilator harness on the host) prints the byte to stdout. There are two separate channels: the text on stdout (for people and for the checks that compare output) and the exit code (for the scripts that tell `ok`, tag fault 4 and other traps 63 apart). The line `cycles=131 instret=62` is the harness's own statistics, not program output.
