@@ -59,6 +59,14 @@ RV32EMU_DIR    ?= $(EXTERNALS)/rv32emu
 RV32EMU        := $(RV32EMU_DIR)/build/rv32emu
 RV32EMU_STAMP  := $(EXTERNALS)/.rv32emu-$(RV32EMU_COMMIT)
 
+# ThreadX for the term project (v6.5.2.202603b_rel). It stays a clean read-only clone;
+# threadx-src copies what the RISC-V build needs to $(THREADX_SRC) and patches the copy.
+THREADX_URL    ?= https://github.com/eclipse-threadx/threadx.git
+THREADX_COMMIT ?= b2868c3d2849aab95d04cedcf8885d3f81798c86
+THREADX_DIR    ?= $(EXTERNALS)/threadx
+THREADX_SRC    := $(BUILD)/threadx/src
+THREADX_PATCH  := software/threadx/threadx-tag.patch
+
 # Sail RISC-V model, the ACT4 reference (prebuilt release).
 SAIL_VERSION ?= 0.16
 SAIL_DIR     ?= $(EXTERNALS)/sail-riscv
@@ -221,6 +229,21 @@ fetch-act4:
 
 fetch-rv32emu:
 	@$(FETCH) $(RV32EMU_URL) $(RV32EMU_COMMIT) $(RV32EMU_DIR)
+
+.PHONY: fetch-threadx threadx-src
+fetch-threadx:
+	@$(FETCH) $(THREADX_URL) $(THREADX_COMMIT) $(THREADX_DIR)
+
+# The copy keeps the relative paths; the patch is applied only when it exists.
+threadx-src: fetch-threadx
+	@$(SAFE_RM) -- $(call sq,$(THREADX_SRC))
+	@mkdir -p $(THREADX_SRC)/ports/risc-v32/gnu
+	@cp -R $(THREADX_DIR)/common $(THREADX_SRC)/common
+	@cp -R $(THREADX_DIR)/ports/risc-v32/common $(THREADX_SRC)/ports/risc-v32/common
+	@cp -R $(THREADX_DIR)/ports/risc-v32/gnu/inc $(THREADX_SRC)/ports/risc-v32/gnu/inc
+	@cp -R $(THREADX_DIR)/ports/risc-v32/gnu/src $(THREADX_SRC)/ports/risc-v32/gnu/src
+	@if [ -f $(THREADX_PATCH) ]; then patch -d $(THREADX_SRC) -p1 < $(THREADX_PATCH); fi
+	@echo "  COPY    $(THREADX_SRC)"
 
 # Rebuilt when RV32EMU_COMMIT changes. The stamp names the commit and lives
 # outside the clone, so the clone stays clean for fetch-repo.sh.
