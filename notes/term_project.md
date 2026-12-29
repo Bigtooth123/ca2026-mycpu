@@ -1,0 +1,205 @@
+---
+lang: en-US
+---
+
+# CA2026: Hardware-Assisted Pointer/Data Verification for ThreadX Block Pools on MyCPU
+> 洪英豪
+
+## Requirements
+PX5 RTOS offers Pointer/Data Verification (PDV), which stores a code beside a sensitive value and recomputes it before the value is used. PX5 lists function pointers, system objects, buffers, stacks and memory pools among the things it verifies. A check done in software costs instructions wherever it is placed. Arm's Memory Tagging Extension (MTE) moves a tag comparison into hardware, with a 4-bit tag per 16-byte granule of memory and a tag in the upper bits of the pointer. The RV32 core used here has no way to ignore upper address bits, so the pointer half of that design does not carry over.
+
+The research question is what a small RV32 core and ThreadX gain by moving a memory check from software into hardware, when both enforce the same rule. This project builds the rule three times on [MyCPU](https://github.com/sysprog21/ca2026-mycpu) (MIT License; task T5, the five-stage SoC), with 32-bit pointers, an unchanged C ABI and an unchanged compiler:
+
+* `P3`, in software: a tag table in RAM, with a compiler-inserted call that checks it before every application load and store
+* `PA`, in hardware: an on-chip tag table that the core checks on every load and store
+* `PB`, in hardware: `PA` plus 15 aliases of RAM, where the alias number in the address acts as a pointer tag
+
+A fourth build, `P2`, protects the allocator's own metadata with PX5's published example formula. The mandatory scope is the ThreadX fixed-size block pool, a fault-injection matrix whose hardware outcomes are fixed in this document, cycle measurements, and logic area. Function pointers, stack bounds and Fmax are stretch goals. `P2` is a project-defined baseline. The project uses no PX5 source and claims nothing about PX5's detection rate or speed.
+
+The limits are part of the result:
+
+* A tag check cannot detect an access that stays inside its granule.
+* `PA` and `P3` know whether a granule is allocated, not which pointer may use it. After the block is allocated again, a stale pointer passes.
+* `PB` compares 15 tag values, so a stale pointer passes again after 15 allocations from the same pool.
+* Two live blocks of one `PB` pool hold the same tag when their allocations were 15 apart, and then an overflow from one into the other passes.
+* A legacy pointer (alias 0) on `PB` gets the `PA` check only.
+* Allocator errors such as double free are reported by the allocator, which the tag table only informs.
+
+### Starting point
+| Repository | Revision |
+|---|---|
+| MyCPU | [`f6c3eca`](https://github.com/sysprog21/ca2026-mycpu/tree/f6c3ecaace1e825b2f5c93c25f03b35ae5e1f594) |
+| ThreadX | [`v6.5.2.202603b_rel`](https://github.com/eclipse-threadx/threadx/tree/v6.5.2.202603b_rel) (commit `b2868c3`, MIT License) |
+
+MyCPU `main` is the lab skeleton with its exercises left blank. The project starts from the student's completed T1 to T5, a clean tree based on `f6c3eca` that passes `make -C 5-soc test test-programs cosim-programs`.
+
+Facts about MyCPU at `f6c3eca`:
+
+* The core is RV32IM with Zicsr, Zicntr, Zihpm and Zifencei, M-mode only (`3-csr-trap/README.md` lines 34 to 35). The T5 variants are `Stall`, `Forward` (default) and `EarlyBranch` (`5-soc/Makefile` lines 54 to 55), and T5 builds `ARCH ?= rv32im_zicsr` (line 105).
+* A load or store access fault is `mcause` 5 or 7, with `mtval` the address and `mepc` the PC of the faulting instruction (`3-csr-trap/README.md` line 65). Misaligned outranks access fault (lines 69 to 70).
+* The data port is used from MEM only, and every accepted access either commits or takes its fault (`4-pipeline/README.md` lines 60 to 83). The request is gated by `memory.io.enable`, and `req_sent` tracks an accepted request (`4-pipeline/src/main/scala/mycpu/pipeline/CPU.scala` lines 325 to 337). The existing fault arrives with the bus response (`causes.fault := memory.io.fault`, line 364), so a tag fault needs its own path that sends no request and waits for no response.
+* `CsrSpec.scala` expects exactly 171 CSR addresses (`3-csr-trap/src/test/scala/mycpu/csrtrap/CsrSpec.scala` lines 54 and 85).
+* RAM is 4 MiB at `0x8000_0000` (`software/runtime/link.ld` line 13). Unmapped addresses are answered `DECERR`, which the core takes as an access fault (`5-soc/README.md` lines 58 to 71).
+* `+retire-log=<file>` writes one line per retiring cycle, plus `idle` and `mark` lines. A store to SimCtrl `MARK` produces a `mark cycle=<n> instret=<n>` line (`sim/main.cpp` lines 51 to 70, `software/runtime/include/mmio.h` lines 82 and 178 to 183).
+* `cosim-random` already exists and runs `SocSpec` on each variant (`5-soc/Makefile` lines 139 to 140).
+* The repository supplies no FPGA synthesis target for T5.
+
+Facts about ThreadX at `b2868c3`:
+
+* `tx_block_pool_create` rounds `block_size` up and `pool_size` down to a multiple of `ALIGN_TYPE`, then links blocks of stride `block_size + 4` (`common/src/tx_block_pool_create.c` lines 90 to 143). It writes those links before its `TX_DISABLE` (line 147).
+* The first word of a block is the next-free link while the block is free, and the owning pool's address while it is allocated (`common/src/tx_block_allocate.c` lines 151 to 164). The caller's pointer is that word's address plus 4.
+* With error checking on (the default), `_txe_block_release` reads the word at `block_ptr - 4` and dereferences it as a pool pointer before it calls `_tx_block_release` (`common/src/txe_block_release.c` lines 85 to 110). `_tx_block_release` does not check that the pointer lies in the pool or on a stride boundary (`common/src/tx_block_release.c` lines 87 to 90).
+* When a thread is suspended in `tx_block_allocate`, release hands the block to that thread without touching the free list (`tx_block_release.c` lines 150 to 153). `tx_block_allocate` has several exits through `TX_RESTORE` and one through `_tx_thread_system_suspend` (lines 197 to 359).
+* `ports/risc-v32/gnu/inc/tx_port.h` line 91 includes `../../common/tx_port_riscv32_common.h`. The board code is `ports/risc-v32/gnu/example_build/qemu_virt/`, whose `trap_entry` is in `tx_initialize_low_level.S`.
+
+Facts about the toolchain and the references:
+
+* With xPack GCC 15.2.0, `-fsanitize=kernel-address --param asan-instrumentation-with-call-threshold=0 --param asan-stack=0 --param asan-globals=0` for `rv32im_zicsr` emits `call __asan_load4_noabort` and `call __asan_store4_noabort` (likewise for 1 and 2 bytes) before the access. No sanitizer runtime is linked: the program supplies those functions. `.insn r 0x0B, ...` assembles without compiler changes.
+* PX5 describes PDV in [Reducing safety and security risks for embedded systems](https://px5rtos.com/blog/reducing-safety-and-security-risks-for-embedded-systems/) and gives an example of its default code, `((Data Value) + (Address to Store Code) + (Secret)) ^ (Secret)`, with a secret supplied at run time. The [PX5 RTOS FAQ](https://px5rtos.com/px5-rtos-faq/) says data objects and memory pools are verified "against most sequential corruption".
+* The Arm [MTE white paper](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Arm_Memory_Tagging_Extension_Whitepaper.pdf) describes 4 bits of metadata for each 16 bytes of memory.
+
+### Threat model
+In scope are accidental errors in C code running under ThreadX: overflow and underflow of a block, use after free, double free, release of a pointer that is not a block, and overwritten allocator metadata.
+
+Out of scope are side channels, deliberate attacks, and accesses that stay inside one granule. The trusted base is the loaded ELF image, the ThreadX kernel and the simulator. MyCPU has no memory protection, so application code could also clear the check or rewrite the table. The report states this next to every detection claim.
+
+### Configurations
+| `CONFIG` | Core | ThreadX build |
+|---|---|---|
+| `P0` | stock | `TX_DISABLE_ERROR_CHECKING` |
+| `P1` | stock | default error checking and `TX_ENABLE_STACK_CHECKING` |
+| `P2` | stock | `P1` plus the PDV-style pool |
+| `P3` | stock | `P1` plus the tag pool, application files instrumented |
+| `PA` | `TAG=1` | `P1` plus the tag pool |
+| `PB` | `TAG=2` | `P1` plus the tag pool with alias pointers |
+
+All commands run from the repository root. `make -C 5-soc threadx-test CONFIG=<c>`, `threadx-faults CONFIG=<c>` and `threadx-bench CONFIG=<c> RAM_WAIT=<n>` are the only entry points. Every number in this document is fixed unless it is marked tunable. `CONFIG` selects the core (`TAG`) and the ThreadX flags, outputs go to `build/threadx/<c>/`, and the Verilator model name includes the `TAG` value. ThreadX programs stay under `software/threadx/` and get no line in `software/programs/MANIFEST`, because the existing checkers reject a line without a matching program directory.
+
+The intermediate submission is due after Stage 1. It holds `P0` to `P3` with their fault results and `bp_walk` cycles, a complete result that needs no RTL.
+
+### Stage 0: ThreadX on MyCPU (`P0`, `P1`)
+1. Complete T1 to T5 until `make check-blanks` reports 0 blanks and no orphan blanks. The target still fails on the count comparison, so the printed counts are the gate. Record `git rev-parse HEAD`, `verilator --version` and `riscv-none-elf-gcc --version` in `results/toolchain.txt`.
+2. Add `make fetch-threadx`, which runs `scripts/fetch-repo.sh https://github.com/eclipse-threadx/threadx.git b2868c3d2849aab95d04cedcf8885d3f81798c86 externals/threadx`. The checkout stays clean. The build copies `common/` and `ports/risc-v32/{common,gnu/inc,gnu/src}` to `build/threadx/src/`, keeping the relative paths, and applies `software/threadx/threadx-tag.patch` to the copy.
+3. Create `software/threadx/mycpu/` from `qemu_virt`: `start.S` (from `entry.S`), `link.ld` (from `link.lds`), `timer.c` (from `hwtimer.c`), `tx_initialize_low_level.S` and `trap.c`. Drop the PLIC and UART drivers. `trap.c` handles the CLINT timer and every exception. A `mcause` 5 or 7 with `mtval` in `[0x8010_0000, 0x8010_4000)` or in the same range of any alias prints `tag: <mtval> mcause=<hex> mepc=<hex>` and exits with code 4. Every other exception prints `trap: mcause=<hex> mepc=<hex> mtval=<hex>` and exits with code 63. Console bytes go to SimCtrl `PUTC` and the exit code to SimCtrl `EXIT` (`software/runtime/include/mmio.h` lines 74 to 77). The tick is `TX_TICK_CYCLES` = 10,000 (tunable default; change it only if a baseline build cannot finish a timing workload, record the reason in `results/report.md`, and use one value for every configuration and wait state). Build with `-march=rv32im_zicsr -mabi=ilp32` and the runtime's freestanding flags (`software/Makefile` lines 95 to 96).
+4. `link.ld` places a section `.pools` at `0x8010_0000`, 16 KiB (fixed: this is the tagged region), and asserts the address. Every pool of every program lives there, sized with a macro `POOL_BYTES(blocks, block_size)` that each configuration defines.
+5. Write `programs/pdvdemo.c` with three pools: 64 blocks of 12 bytes, 32 blocks of 28 bytes, and 1 block of 12 bytes. Three threads allocate, fill, verify and release from the first two. On the third pool, a holder releases only after `tx_thread_info_get` shows the other thread in `TX_BLOCK_MEMORY`, so the direct hand-off runs; count at least 100 hand-offs and print the count. Add one allocate that times out after 2 ticks and one ended by `tx_thread_wait_abort`. The output does not depend on interleaving and ends in `ok`.
+6. Write the workloads of Stage 5 (`bp_walk`, `bp_api`, `bp_switch`, `bp_irq`, `bp_jitter`) and the fault cases of Stage 4, then commit `results/faults-expected.csv` with the fixed rows of Stage 4 and the student's predictions for `P0`, `P1` and `P2`. No fault case runs before this commit.
+7. Run `threadx-test`, `threadx-faults` and `threadx-bench` (`bp_walk` only, `RAM_WAIT=0`) for `P0` and `P1`.
+
+Pass conditions: `pdvdemo` prints the same output under `P0` and `P1`, and `make test-all` and `make -C 5-soc act4` still pass.
+
+### Stage 1: software protection (`P2`, `P3`)
+This stage fixes the allocator rules in software, where they are cheap to debug. `P3` then serves as the behavioral reference for `PA`.
+
+1. Add `_tx_pool_find(header)`, which takes a physical address, to `threadx-tag.patch`. It walks `_tx_block_pool_created_ptr` and returns the pool whose range holds `header` on a stride boundary, without dereferencing `header`. Under `P2`, `P3`, `PA` and `PB`, `_txe_block_release` checks only for a null pointer, and `_tx_block_release` does, with interrupts disabled and in this order:
+    1. under `PB`, split `block_ptr` into its alias and physical address, which every later step except the alias comparison uses, then find the pool from that address minus 4
+    2. run the configuration's check (code or tag)
+    3. require the header word to equal the pool's address
+
+   Any failed step other than a `P2` code mismatch returns `TX_PTR_ERROR` and changes nothing.
+2. `P2`: the stride becomes `block_size + 8`, laid out as `[code][link or owner][payload]`, so `block_ptr - 4` is still the link or owner word. `code` = ((word + &code + `K`) ^ `K`), where `word` is that link or owner value and `K` is a fixed dummy secret. The free list holds addresses of link words: the first is `pool_start + 4`, each link points to the next link word, and allocate returns the link word's address plus 4. Every write of the word rewrites the code. Allocate verifies the free head before following it, and release verifies before step 3. A mismatch prints `pdv: <hex>` and exits with code 5. Update the create-time capacity computation, including `_txe_block_pool_create`. Under `P2` each `pdvdemo` pool yields exactly its requested number of blocks, and one more `tx_block_allocate` with `TX_NO_WAIT` returns `TX_NO_MEMORY`; `pdvdemo` prints both checks.
+3. `P3`, `PA`, `PB` share the layout: block headers unchanged, stride `block_size + 4` a multiple of 16 and every pool array `__attribute__((aligned(16)))` inside `.pools`, with `pool_size` equal to `POOL_BYTES`, so that no granule spans two blocks or two pools. `tx_block_pool_create` returns `TX_SIZE_ERROR` when the start, the stride or the range breaks this. Tag 0 means free. The tag functions are `tag_set(granule, t)` and `tag_get(granule)`, and the tags are:
+    * create: every granule of the pool gets 0
+    * allocate: every granule of the block gets 1
+    * release to the free list: 0
+    * release to a waiting thread: the granules get the new allocation tag, never 0, and the waiter receives the new pointer
+    * delete: every granule of the pool gets 1, so that the memory can be reused
+4. `P3`: `tag_set` and `tag_get` use a byte array of 1,024 entries. `software/threadx/pdv/asan.c`, built without instrumentation, defines the `__asan_{load,store}{1,2,4,8,N}_noabort` functions: an access inside `.pools` to a granule with tag 0 prints `tag: <hex>` and exits with code 4. Instrument application files only, never the kernel. Check with `objdump -d` that each injected access of the fault cases, and each payload access of `bp_walk`, is preceded by its call. Stack spills and reloads need none. With xPack GCC 15.2.0 the 8-byte and `N` callbacks appear for `long long` accesses and structure copies, and a call to `memcpy` or `memset` gets no check (`tail memcpy` with no callback before it), so the fault cases and workloads pass no pool memory to library functions, and `results/report.md` states this limit next to every `P3` claim.
+5. Run `threadx-test`, `threadx-faults` and `threadx-bench` (`bp_walk` only, `RAM_WAIT=0`) for `P2` and `P3`.
+
+Pass conditions: `pdvdemo` output equals that of `P1` apart from the two `P2` capacity lines, every `P3` row of the fault matrix matches, and no `P2` or `P3` run ends in `CRASH`.
+
+### Stage 2: hardware specification
+Commit `docs/tags.md` before any RTL. It fixes these rules.
+
+* Parameter `tag` is 0, 1 or 2 (default 0), passed through `TASK_EMIT_PARAMS`, `SocConfig`, ChiselSim, the retire-log checker and the mutant builds. The emitter rejects other values.
+* The table holds 1,024 entries of 4 bits (512 bytes) for the region `[0x8010_0000, 0x8010_4000)`. It is inside the core, resets to 0, and is read combinationally in MEM.
+* One CSR, `mtagctl` at `0x7D0`, with bit 0 `EN` (reset 0) and all other bits reading 0.
+* `tagset rs1, rs2` (`.insn r 0x0B, 0, 0, x0, rs1, rs2`) writes `rs2[3:0]` to the granule holding `rs1`. Outside the region it is an illegal instruction. `tagget rd, rs1` (funct3 1) returns that entry, or 0 outside the region. Under `tag=2` both decode the alias of `rs1` like a load and use the physical address; a `tagset` whose physical address is outside the region is an illegal instruction whatever the alias. Both work whether `EN` is set or not. Each takes one cycle in MEM, writes at commit, and `tagget` is a late result like a load for hazard purposes.
+* Alias decode (`tag=2` only), independent of `EN`: an address in `[0x8000_0000, 0x8400_0000)` has alias `w` = bits 25 to 22, and its physical address has those bits cleared. The bus and the table see the physical address, and `mtval` holds the original one. Instruction fetch is not decoded.
+* Tag fault, with `T` the entry of the granule: `EN` set, physical address in the region, and (`T` = 0, or `w` ≠ 0 and `T` ≠ `w`). An access with `w` ≠ 0 whose physical address is outside the region is an access fault regardless of `EN`.
+* A tag fault is `mcause` 5 or 7. The instruction raises no bus request, leaves `req_sent` clear, completes without waiting for a response, and changes no register, memory or table entry. Misaligned still ranks first, so an access that reaches the check lies in one granule.
+* No instruction takes more cycles than on the stock core under the same `RAM_WAIT`, and `tagset` and `tagget` take one. This is fixed. The area cost of the combinational read is measured in Stage 5, and its timing in Stage 6 item 2 (stretch).
+
+### Stage 3: hardware (`TAG=1`, then `TAG=2`)
+1. Add the table, CSR, instructions and check to the T4 pipeline used by T5. `TagSpec` (in `4-pipeline`, all three variants) tests each rule of `docs/tags.md`, and asserts that `dmem.req.valid` stays low for a faulting instruction. It includes `tagset` followed at once by a load and a store to that granule, `tagget` followed by a use, and an interrupt pending on each of them.
+2. Extend `Iss.scala` behind a `tag` option, written from `docs/tags.md` and not from the RTL. Extend the T4 and T5 random generators, only when `tag` ≥ 1, with a prologue that fills the table and a final loop that reads all entries with `tagget`, so that the existing retire records compare the table. The generators stop at the first exception (`RandomProgramX.scala`), so under `tag` ≥ 1 the prologue installs a handler that, for `mcause` 5 or 7 only, advances `mepc` by 4 and returns. The prologue also places the generator's data area (the region that `s10` and `s11` address, from the bootcamp's `riscv.RandomProgram`) inside `[0x8010_0000, 0x8010_4000)`, and `docs/tags.md` states its base and size; under `tag=2` the generator gives a quarter (tunable, if the alias decode needs more cover) of the random accesses a nonzero alias. A run passes only after all 1,024 readbacks, and over the 500 programs per variant the log reports at least 1,000 faulting and 1,000 passing tagged accesses (tunable, upward only).
+3. Update the 171-address expectations of `CsrSpec` for `tag` ≥ 1 only (172), and list every changed expectation in `docs/tags.md`.
+4. Add the alias decode. Extend the specs with addresses `0x803F_FFFC`, `0x8040_0000`, `0x83FF_FFFC` and `0x8400_0000`, matching and mismatching tags, and a fetch from an alias.
+5. Add `scripts/check-stock.sh`: with `tag=0`, the emitted SystemVerilog of each of `Stall`, `Forward` and `EarlyBranch` equals that of the completed T1 to T5 commit recorded in `results/toolchain.txt`, after `// @[` source locators are removed. The lab skeleton at `f6c3eca` does not compile, so it is not the reference.
+6. Add the mutants `tag-no-check`, `tag-loads-only`, `tag-late-fault` (the request is sent before the fault), `win-no-strip` and `win-no-compare`. `sim/task.mk` lines 93 to 95 reject any `MUTANT` outside `MUTANTS`, so `4-pipeline/Makefile` and `5-soc/Makefile` add the five names to `MUTANTS` only when `TAG` is 1 or 2 (`win-*` only when it is 2), and the `TAG=0` list stays as it is. `scripts/gates.sh` runs `make -C 4-pipeline test TAG=<t> MUTANT=<name>` for each and requires a successful elaboration and then a failed assertion, logged to `results/gates/<name>.log`; a rejection by `task.mk` counts as a failed gate.
+
+Pass conditions: `check-stock.sh` and all five mutant gates pass, and on both `TAG` values `make test-all`, `make -C 5-soc act4 test-programs cosim-programs` and `make -C 5-soc cosim-random` (500 programs per variant) report no failure.
+
+### Stage 4: hardware pool builds and fault injection (`PA`, `PB`)
+1. `PA` and `PB` reuse the Stage 1 pool code with `tag_set` and `tag_get` as the two instructions. Set `EN` in `start.S`. The kernel reads and writes headers of free blocks, so wrap those accesses (create, allocate, release) in a guard that does `csrrci old, 0x7D0, 1` and later writes `old` back. A guard is used only with interrupts disabled and is closed before every `TX_RESTORE` and every suspension. The create loop disables interrupts once per block, since stock code runs it with them enabled.
+2. `PB`: allocation tags cycle 1 to 15 through a per-pool field (first allocation 1), `tx_block_allocate` returns the pointer in the alias equal to the tag, and release also requires alias ≠ 0 and equal to the tag. The kernel's free list holds physical addresses.
+3. Run `threadx-test` and `threadx-faults`.
+
+Each fault case is one program in `software/threadx/faults/`, built per configuration, run by `scripts/fault-run.sh`, and recorded in `results/faults.csv`. Injected accesses are `volatile` C accesses through integer-derived pointers, checked in the disassembly. Every stored value is `0x5A5A5A5A`, or the byte `0x5A`. Before the injection a case prints `expect <hex>`, the address it is about to use, and the script compares it with the `tag:` line. In hardware builds the line's `mcause` must also be 5 for a load and 7 for a store.
+
+Outcomes are `TAG` (exit 4, with the expected address and access type), `PDV` (exit 5), `API` (a ThreadX call returns an error), `MISSED` (the case runs to the end with no report), `INVALID` (a precondition fails, exit 6) and `CRASH` (anything else).
+
+The pool for every case has 4 blocks of 12 bytes unless stated, and `p0`, `p1` are its first two blocks. `stride` is the configuration's own.
+
+| Case | Injection | `P3` | `PA` | `PB` |
+|---|---|---|---|---|
+| C1 | `p1` free: store a word at `p0 + 12`, then allocate | TAG | TAG | TAG |
+| C2 | `p1` allocated: store `0x5A5A5A5A` at `p0 + 12`, then release `p1` | API | API | TAG |
+| C3 | `p1` allocated: store a byte at `p0 + stride` | MISSED | MISSED | TAG |
+| C4 | pool of 10-byte blocks (rounded to 12): store byte 10 | MISSED | MISSED | MISSED |
+| C5 | store `0x5A5A5A5A` at `p0 - 4`, then release `p0` | API | API | API |
+| C6 | release `p0`, then load from `p0` | TAG | TAG | TAG |
+| C7 | release `p0`, then store to `p0` | TAG | TAG | TAG |
+| C8 | release `p0`, store at `p0 - 4`, then allocate | TAG | TAG | TAG |
+| C9 | release `p0` twice | API | API | API |
+| C10 | 1-block pool: allocate `p`, release, allocate `q`, release `p` | MISSED | MISSED | API |
+| C11 | release `p0 + 4` | API | API | API |
+| C12 | release the address of a stack array | API | API | API |
+| C13(`k`) | 1-block pool: allocate `p`, release, do `k - 1` allocate and release pairs, allocate and hold, store to `p` | MISSED | MISSED | TAG unless 15 divides `k` |
+
+C13 runs for every `k` from 1 to 31 (fixed). Every cell above is a pass condition. `P0`, `P1` and `P2` cells are the student's committed predictions: a difference is explained from the disassembly and the retire log, and does not fail the project.
+
+Pass conditions: all `P3`, `PA` and `PB` cells match, the `P3` and `PA` columns are identical, `pdvdemo` output equals that of `P1` with at least 100 hand-offs, and `threadx-tag.patch` applies to a clean copy.
+
+### Stage 5: measurements and cost
+All runs use `Forward`, `TICK_DIVISOR=1`, `RAM_WAIT` 0 and 2. `RAM_WAIT=2` belongs to report question T5.Q2, so `predicted` refuses those runs until `notes/t5-q2.md` is committed and pushed (`scripts/student-id.py` lines 33 to 43); commit it before the first `RAM_WAIT=2` run. The simulation is deterministic: three runs of every configuration must give identical samples. The `bp_walk`, `bp_api` and `bp_switch` workloads mark windows with an inline store to SimCtrl `MARK` (not `bench_mark_start()`, which also programs counters), and `scripts/analyze.py` turns the retire logs into `results/measurements.csv` (`workload,config,ram_wait,sample,cycles,instret`), after subtracting an empty window. `bp_irq` and `bp_jitter` keep their samples in an array, print them after the run, and `analyze.py` adds them to the same file with `instret` empty. The `workload` column names the two `bp_api` operations apart, as `bp_api_allocate` and `bp_api_release`.
+
+| Workload | What one sample is | What it shows |
+|---|---|---|
+| `bp_walk` | one traversal of 64 linked 28-byte nodes (a next pointer and six 32-bit words), interrupts off, 1,000 samples; each visit reads the next pointer and reads and rewrites the six words through `volatile` pointers, and the visit count of 64 and a checksum computed separately on the host from the same seed are verified | the cost per checked access, the main result |
+| `bp_api` | one allocate, and separately one release, interrupts off, 1,000 samples each | allocator cost |
+| `bp_switch` | one round of two equal-priority threads that each allocate, fill, release and `tx_thread_relinquish`, 10,000 rounds | cost with scheduling |
+| `bp_irq` | `mtime`, read first in the C trap handler, minus the deadline programmed in `mtimecmp`. The handler sets the next deadline to the current `mtime` plus the next offset from a recorded seed, for 1,000 interrupts, while allocations run. The kernel tick is off, so the workload owns `mtimecmp`. The seed, the generator and the offset range are in `software/threadx/programs/timing.h`, fixed at its first commit and equal in every configuration | interrupt response |
+| `bp_jitter` | `mtime` at the end of the job minus the `mtimecmp` deadline of the tick that released it (`timer.c` records it), for a high-priority thread released every 2 ticks, 1,000 releases, while a low-priority thread uses the pool. A sample above `2 * TX_TICK_CYCLES` cycles is also counted as a missed deadline, and a release with no sample counts as missed | jitter (maximum minus minimum) |
+
+1. Report median, 99th percentile (rank `ceil(0.99 N)`) and maximum per workload, configuration and wait state, and plot them with gnuplot to `results/pdv-cycles.png`.
+2. Attribute each `bp_api` difference from `P1` to functions and to instructions and stall cycles, using the retire logs and `riscv-none-elf-nm -n` of each ELF. `scripts/analyze.py` writes `results/bp_api-attribution.csv` (`config,ram_wait,operation,function,instructions,stall_cycles`), and its sum per configuration, wait state and operation equals the window cycles exactly.
+3. Report metadata and space: the 512-byte table, the `P3` array, the `P2` word per block, padding forced by the 16-byte stride for requested sizes 4 to 64, and code size from `size`.
+4. Report logic area: synthesize the core module without RAM and devices for `TAG` 0, 1 and 2 with one pinned Yosys version (YoWASP is acceptable) and `synth_ecp5`, and give LUT, flip-flop and RAM counts and the script. `scripts/synth-tags.sh <t>` emits the `Forward` core for `TAG=<t>`, runs `synth_ecp5 -top CPU`, `stat` and `ltp -noff`, keeps the log in `results/synth/` and appends a row to `results/area.csv`.
+
+Pass conditions: the retire log of each `bp_walk` window shows exactly 64 next-pointer loads, 384 payload loads and 384 payload stores inside `.pools`, the `bp_walk` samples of `PA` and `PB` equal those of `P1` cycle for cycle at both wait states, `P3` is reported relative to them, and `results/report.md` states for every configuration which cases it misses next to what it costs.
+
+### Stage 6 (stretch)
+In this order, after every mandatory gate passes.
+
+1. Randomized `PB` tags that avoid the neighbor's and the previous tag, compared with the cyclic policy over C3 and C13.
+2. Place and route the three cores with a pinned nextpnr for one device (tunable default ECP5 `LFE5U-25F`), five seeds, and report median and range of Fmax and the critical path.
+3. `pdvtag rd, rs1, rs2`, returning ((`rs1` + `rs2` + `K`) ^ `K`) with `K` in a write-once unreadable CSR, used to verify the thread entry function and timer callbacks before the call, with corruption cases added to the matrix first.
+4. A stack bound CSR, switched with the thread, that faults a store with base register `sp` below the bound. State that stores through other registers are not covered, and compare with `TX_ENABLE_STACK_CHECKING`.
+
+Return-address verification and the byte pool are out of scope.
+
+## Expected Deliverables
+* `software/threadx/` (board support, `pdvdemo`, five workloads, fault cases, `pdv/asan.c`, `threadx-tag.patch`) and the `threadx-test`, `threadx-faults` and `threadx-bench` targets
+* `docs/tags.md`, committed before the RTL
+* the `TAG=1` and `TAG=2` RTL, the golden-model extension, `TagSpec`, `scripts/check-stock.sh` and `scripts/gates.sh` with its logs in `results/gates/`
+* `results/toolchain.txt`, `results/faults-expected.csv` (committed before any fault run) and `results/faults.csv`
+* `results/measurements.csv`, `results/bp_api-attribution.csv`, `results/pdv-cycles.png`, `scripts/synth-tags.sh` with `results/area.csv`, and `results/report.md`
+
+:::info
+Do not change the requirements above without the instructor's approval.
+Append your development log in the next section.
+:::
+
+## ?
