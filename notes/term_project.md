@@ -202,4 +202,44 @@ Do not change the requirements above without the instructor's approval.
 Append your development log in the next section.
 :::
 
-## ?
+## Stage 0, item 1: T1 to T5 complete, toolchain recorded (2026-12-29)
+
+Base: my fork was rebased onto the latest `upstream/main`, so its history contains `f6c3eca`, the revision this project starts from. The completed T1 to T5 commit is `02fde37`. `HEAD` is `2d0e850`, which only adds `notes/term_project.md` on top of it, so the RTL is the same.
+
+`make check-blanks` prints one line per task:
+
+```
+Task 1: 0 blanks, EXERCISES.md lists 14: MISMATCH
+Task 2: 0 blanks, EXERCISES.md lists 14: MISMATCH
+Task 3: 0 blanks, EXERCISES.md lists 12: MISMATCH
+Task 4: 0 blanks, EXERCISES.md lists 10: MISMATCH
+Task 5: 0 blanks, EXERCISES.md lists 11: MISMATCH
+```
+
+The target exits with status 2 because it compares the blank count with the number of exercises that `EXERCISES.md` lists, and I have filled every blank. As the specification says, the printed counts are the gate. All five tasks show 0 blanks, none of the 40 per-exercise lines reports a remaining blank, and no orphan blank is reported.
+
+The starting-point checks also pass on this tree:
+
+* `make -C 5-soc test`: 116 tests succeeded, 0 failed (run before the rebase; to be run again before Stage 0 is closed).
+* `make -C 5-soc test-programs`: exit status 0.
+* `make -C 5-soc cosim-programs`: exit status 0, 17 programs agree with the golden model.
+
+`results/toolchain.txt` records `git rev-parse HEAD`, `verilator --version` (Verilator 5.054) and `riscv-none-elf-gcc --version` (xPack GCC 15.2.0). `riscv-none-elf-gcc` is not on `PATH` here; it lives in `~/riscv/toolchain/bin`, which the software Makefile finds through `$(RISCV)`. Yosys and gnuplot are not installed yet; Stage 5 needs them.
+
+## Stage 0, item 2: `make fetch-threadx` and the copy of the sources (2026-12-29)
+
+The top-level `Makefile` gains five variables and two targets, written like the existing `fetch-rv32emu`:
+
+* `THREADX_URL`, `THREADX_COMMIT` (`b2868c3d2849aab95d04cedcf8885d3f81798c86`), `THREADX_DIR` (`externals/threadx`), `THREADX_SRC` (`build/threadx/src`) and `THREADX_PATCH` (`software/threadx/threadx-tag.patch`).
+* `fetch-threadx` runs `scripts/fetch-repo.sh` on that pin. The clone is a read-only dependency under `externals/`, which `.gitignore` already covers.
+* `threadx-src` depends on `fetch-threadx`. It removes `build/threadx/src` with `safe-rm.py`, copies `common/` and `ports/risc-v32/{common,gnu/inc,gnu/src}` there with the relative paths kept, and applies `threadx-tag.patch` only if the file exists. The patch is written in Stage 1, so nothing is patched yet.
+
+I did not add `fetch-threadx` to the `fetch` target, so `make fetch` behaves as before, and I did not touch `distclean`, which therefore leaves `externals/threadx` in place.
+
+Results:
+
+* `make fetch-threadx` exits with 0 and `git -C externals/threadx rev-parse HEAD` prints `b2868c3d2849aab95d04cedcf8885d3f81798c86`. The clone is clean and takes 119 MB, because it holds all ports, samples and tests.
+* `make threadx-src` copies 208 files (2.4 MB). `common/src` holds the block pool files (`tx_block_allocate.c`, `tx_block_release.c`, `tx_block_pool_create.c`, `txe_block_release.c` and the others).
+* `tx_port.h` line 91 includes `../../common/tx_port_riscv32_common.h`, as the specification says, and that header is in the copied `ports/risc-v32/common`.
+* The copied set is enough to compile the kernel: all 185 C files of `common/src` compile with `riscv-none-elf-gcc -c -march=rv32im_zicsr -mabi=ilp32 -ffreestanding -Ibuild/threadx/src/common/inc -Ibuild/threadx/src/ports/risc-v32/gnu/inc`. This is a compile check only. Nothing is linked or run yet.
+* The board example that item 3 starts from is `externals/threadx/ports/risc-v32/gnu/example_build/qemu_virt/`. It is not copied, because the board code is my own under `software/threadx/mycpu/`.

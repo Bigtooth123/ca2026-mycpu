@@ -1,0 +1,6 @@
+$ git rev-parse HEAD
+2d0e850ba30ae60364a54846dd69710242538205
+$ verilator --version
+Verilator 5.054 2026-11-01 rev v5.054
+$ riscv-none-elf-gcc --version | head -1
+riscv-none-elf-gcc (xPack GNU RISC-V Embedded GCC x86_64) 15.2.0
