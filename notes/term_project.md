@@ -250,15 +250,14 @@ I read the board example `externals/threadx/ports/risc-v32/gnu/example_build/qem
 
 New files under `software/threadx/mycpu/`:
 
-* `start.S` sets `gp` and `sp`, clears `.bss`, calls `main` and writes its return value to SimCtrl `EXIT`.
-* `link.ld` puts `.text.start` at `0x8000_0000`, then `.rodata`, `.data`, `.sdata` and `.bss`. The section `.pools` sits at `0x8010_0000` (NOLOAD) with two `ASSERT`s: the program must end below `0x8010_0000` and the pools must fit in 16 KiB. `_end` is `0x8010_4000`, so ThreadX will take its first free memory above the pools. The stack is the top 64 KiB of the 4 MiB RAM.
-* `boot_test.c` prints `boot ok` through `PUTC` and returns 0. It is only a check of the two files above and will be replaced.
+* `start.S` is the start code (from `entry.S`): it ends the run by writing the return value of `main` to SimCtrl `EXIT`, which the example does not do.
+* `link.ld` (from `link.lds`) adds the section `.pools` at `0x8010_0000` (NOLOAD) with two `ASSERT`s: the program must end below it and the pools must fit in 16 KiB. `_end` is `0x8010_4000`, so ThreadX will take its first free memory above the pools. The stack is the top 64 KiB of the 4 MiB RAM.
+* `boot_test.c` prints `boot ok` through `PUTC` and returns 0. It only checks the two files above and will be replaced.
 
 Results:
 
 * It builds with `riscv-none-elf-gcc -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -static -T link.ld`. The section headers show `.text` at `0x80000000` and `.pools` at `0x80100000`.
-* On the T5 simulator (`build/t5-forward/Vsim +elf=... +max-cycles=100000`) it prints `boot ok`, reports `cycles=131 instret=62` and exits with code 0.
-* Nothing from ThreadX is linked yet. The next steps are `timer.c`, `tx_initialize_low_level.S` and `trap.c`, then a single thread.
+* On the T5 simulator (`build/t5-forward/Vsim +elf=... +max-cycles=100000`) it prints `boot ok`, reports `cycles=131 instret=62` and exits with code 0. Nothing from ThreadX is linked yet.
 
 How the program runs and where the output goes:
 
@@ -283,3 +282,61 @@ How the program runs and where the output goes:
 ```
 
 The core prints nothing itself. Each store to `PUTC` crosses the T5 bus to SimCtrl, which raises `io_putc_valid`; `sim/main.cpp` (the Verilator harness on the host) prints the byte to stdout. There are two separate channels: the text on stdout (for people and for the checks that compare output) and the exit code (for the scripts that tell `ok`, tag fault 4 and other traps 63 apart). The line `cycles=131 instret=62` is the harness's own statistics, not program output.
+
+## Stage 0, item 3, step 2: one ThreadX thread runs on MyCPU (2026-12-30)
+
+New files under `software/threadx/mycpu/`, and what differs from the `qemu_virt` example:
+
+* `timer.c` and `timer.h` come from `hwtimer.c`. The CLINT addresses and the split `mtimecmp` write are the same. The tick is `TX_TICK_CYCLES` = 10,000 `mtime` counts (`mtime` counts cycles because `TICK_DIVISOR` is 1), and the handler advances from the previous deadline, so trap latency does not add up.
+* `tx_initialize_low_level.S` keeps the trap entry and `_tx_initialize_low_level`, but enables only `MTIE` and calls only `hwtimer_init`: there is no PLIC and no NS16550 UART. `_end` is `0x8010_4000`, so the first free memory of the kernel is above the pools.
+* `trap.c` is new. A load or store fault (`mcause` 5 or 7) whose `mtval` is in `[0x8010_0000, 0x8010_4000)` after clearing alias bits 25 to 22 prints `tag: <mtval> mcause=<hex> mepc=<hex>` and exits with 4. Every other exception prints `trap: mcause=<hex> mepc=<hex> mtval=<hex>` and exits with 63. Bytes go to SimCtrl `PUTC`, the code to SimCtrl `EXIT`.
+* `board.c` has `memset` and `memcpy`, the only library functions the kernel needs. `thread_test.c` creates one thread that prints, sleeps for two ticks, prints again and exits with 0.
+* I did not copy `csr.h`: the port only uses `mstatus`, `mepc`, `mret` and `wfi`, so the three constants needed are defined in the assembly file.
+
+Results (built by a throwaway script: all of `common/src`, the port's `src` except its own `tx_initialize_low_level.S`, and the files above, with `-march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib`; the Makefile targets come with item 7):
+
+* `thread_test.c` links to 32.8 KiB of code and runs on the T5 simulator: it prints `thread start`, then `thread ok`, and exits with 0 after 56,782 cycles.
+* A store to the unmapped address `0x3000_0000` inside `tx_application_define` prints `trap: mcause=0x00000007 mepc=0x80007e50 mtval=0x30000000` and exits with 63.
+* The `tag:` path with exit code 4 is not tested: nothing in the stock core can fault inside the pool region. It is first exercised with the tag hardware in Stage 3.
+
+How ThreadX is wired in and how the thread runs:
+
+```
+1. Inputs (the kernel is not modified; there is no patch yet):
+   build/threadx/src/common/src/*.c           kernel, copied by `make threadx-src`
+   build/threadx/src/ports/risc-v32/gnu/src   port: context save/restore, scheduler,
+                                              thread stack build (not its own
+                                              tx_initialize_low_level.S)
+   software/threadx/mycpu/                    start.S, link.ld, timer.c,
+                                              tx_initialize_low_level.S, trap.c,
+                                              board.c, thread_test.c
+   All of it is compiled with -march=rv32im_zicsr -mabi=ilp32 and linked by link.ld
+   into one ELF. The kernel needs memset/memcpy only; board.c provides them.
+
+2. Boot (the same as step 1, then the kernel):
+   _start -> main -> tx_kernel_enter()
+   tx_kernel_enter calls, in this order:
+     _tx_initialize_low_level   (our file): save sp, set the first free memory to
+                                _end (0x8010_4000), enable only MTIE, arm the first
+                                tick with hwtimer_init, set mtvec = trap_entry
+     the kernel's own table setup
+     tx_application_define      (thread_test.c): tx_thread_create(entry, 2 KiB stack)
+     _tx_thread_schedule        picks the thread, builds its frame and does mret
+
+3. The thread runs entry():
+   prints "thread start" (SimCtrl PUTC), calls tx_thread_sleep(2)
+   -> the kernel suspends the thread; the scheduler has nothing else to run and idles
+
+4. Every 10,000 cycles mtime reaches mtimecmp:
+   MTIP -> trap_entry (our file) -> _tx_thread_context_save (port)
+        -> trap_handler (trap.c): mcause 0x80000007
+             hwtimer_handler        move mtimecmp to the next deadline
+             _tx_timer_interrupt    the kernel counts the tick
+        -> _tx_thread_context_restore (port) -> mret
+
+5. After the second tick the sleep has expired, the kernel makes the thread ready,
+   the scheduler switches to it, and entry() continues:
+   prints "thread ok", stores 0 to SimCtrl EXIT; the harness stops with exit code 0.
+```
+
+The start code, the link script, `trap_entry`, `trap_handler`, the timer driver and `board.c` are ours. Thread creation, scheduling, the sleep list and the context switch are the kernel's and the port's own code (the ELF has `_tx_thread_create`, `_tx_thread_sleep`, `_tx_thread_schedule`, `_tx_thread_context_save` and `_tx_timer_interrupt`). The sleep can only end if the timer interrupt, the trap entry and the context switch all work.
