@@ -340,3 +340,20 @@ How ThreadX is wired in and how the thread runs:
 ```
 
 The start code, the link script, `trap_entry`, `trap_handler`, the timer driver and `board.c` are ours. Thread creation, scheduling, the sleep list and the context switch are the kernel's and the port's own code (the ELF has `_tx_thread_create`, `_tx_thread_sleep`, `_tx_thread_schedule`, `_tx_thread_context_save` and `_tx_timer_interrupt`). The sleep can only end if the timer interrupt, the trap entry and the context switch all work.
+
+## Stage 0, item 4: pools live in the tagged region (2026-12-31)
+
+`link.ld` already places `.pools` at `0x8010_0000` (16 KiB, NOLOAD) with two `ASSERT`s since item 3. This item adds the macros that every program uses to put a pool there, in `software/threadx/mycpu/pool.h`:
+
+* `POOL_STRIDE(block_size)` is `block_size + POOL_HEADER`, with `POOL_HEADER` 4 by default (the link or owner word in front of each block). A configuration that adds a code word defines it as 8, which is how each configuration gets its own `POOL_BYTES`.
+* `POOL_BYTES(blocks, block_size)` is `blocks * POOL_STRIDE(block_size)`, the value to pass as `pool_size`.
+* `POOL_ARRAY(name, blocks, block_size)` declares the array in section `.pools`, aligned to 16 bytes (one granule).
+
+`pool_test.c` checks the macros with the real kernel: a pool of 64 blocks of 12 bytes is created, one block is allocated and released.
+
+Results:
+
+* `POOL_BYTES(64, 12)` is 1,024 bytes. The ELF has `.pools` of 1,024 bytes and `pool_mem` at `0x80100000`, so the pool starts at the first granule of the region. `_end` stays at `0x80104000`.
+* On the T5 simulator `pool_test.c` prints `pool ok` and exits with 0 after 15,923 cycles. It checks that the array is inside `[0x8010_0000, 0x8010_4000)` and 16-byte aligned, that the stride 16 is a multiple of 16, that the pool has 64 blocks, that the first block pointer is the array address plus 4, and that a release brings the available count back to 64.
+* A pool of 2,000 blocks (32,000 bytes) is rejected at link time with `the pools exceed 16 KiB`, so a pool that does not fit cannot be built.
+* The multiple-of-16 rule is checked only for the `pdvdemo` pool sizes; the check that `tx_block_pool_create` returns `TX_SIZE_ERROR` for a bad start, stride or range belongs to the kernel patch of Stage 1.
