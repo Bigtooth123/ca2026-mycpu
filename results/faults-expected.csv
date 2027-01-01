@@ -1,0 +1,44 @@
+case,P0,P1,P2,P3,PA,PB,reason
+C1,MISSED,MISSED,PDV,TAG,TAG,TAG,P0 P1: allocate takes the damaged block and never checks its link; P2: the code of the free head is wrong
+C2,CRASH,CRASH,PDV,API,API,TAG,P0 P1: release follows the damaged owner word 0x5A5A5A5A to an unmapped address; P2: the code of p1 is wrong
+C3,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the next allocated block is a legal access and no check looks at it
+C4,MISSED,MISSED,MISSED,MISSED,MISSED,MISSED,the byte is inside the block that the kernel rounds to 12 bytes
+C5,CRASH,CRASH,PDV,API,API,API,P0 P1: release follows the damaged owner word to an unmapped address; P2: the code of p0 is wrong
+C6,MISSED,MISSED,MISSED,TAG,TAG,TAG,a load from a free block is legal without tags
+C7,MISSED,MISSED,MISSED,TAG,TAG,TAG,a store into the payload of a free block is legal without tags
+C8,MISSED,MISSED,PDV,TAG,TAG,TAG,P0 P1: allocate takes the block and the damaged link is never followed; P2: the code of the free head is wrong
+C9,MISSED,API,API,API,API,API,P0 (unsure): the link word is taken as a pool and the release returns OK; P1: its pool id is wrong; P2: the header word is not the pool
+C10,MISSED,MISSED,MISSED,MISSED,MISSED,API,p and q are the same block so the second release looks valid
+C11,CRASH,API,API,API,API,API,P0 (unsure): payload word 0 is taken as the pool and read; P1: the null pool is refused; P2: not on a block start
+C12,CRASH,API,API,API,API,API,P0 (unsure): the word before the array is taken as a pool; P1: its pool id is wrong; P2: not in any pool
+C13-k1,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k2,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k3,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k4,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k5,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k6,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k7,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k8,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k9,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k10,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k11,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k12,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k13,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k14,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k15,MISSED,MISSED,MISSED,MISSED,MISSED,MISSED,a store into the payload of the block is legal and the code words are not touched
+C13-k16,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k17,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k18,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k19,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k20,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k21,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k22,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k23,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k24,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k25,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k26,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k27,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k28,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k29,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched
+C13-k30,MISSED,MISSED,MISSED,MISSED,MISSED,MISSED,a store into the payload of the block is legal and the code words are not touched
+C13-k31,MISSED,MISSED,MISSED,MISSED,MISSED,TAG,a store into the payload of the block is legal and the code words are not touched

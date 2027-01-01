@@ -430,20 +430,7 @@ Not done yet for this item: `make test-all` and `make -C 5-soc act4`, which the 
 
 ## Stage 0, item 6, part 1: the fault cases (2027-01-01)
 
-The thirteen fault cases are written as programs in `software/threadx/faults/`: `c01.c` to `c13.c`, and `fault.h` with what they share. They are built and not run: no fault case may run before `results/faults-expected.csv` is committed.
-
-Each case is the injection of the table of Stage 4, done in `tx_application_define` on a pool of 4 blocks of 12 bytes (1 block for C10 and C13). The injected access is a `volatile` load or store at an address computed as an integer, with the value `0x5A5A5A5A` (the byte `0x5A` for C3 and C4), and the case prints `expect 0x<address>` just before it, in the format of the `tag:` line of the trap handler.
-
-How a case ends, which `fault-run.sh` will turn into the outcome of the spec:
-
-| Last output | Exit code | Outcome |
-|---|---|---|
-| `tag: ...` (printed by the trap handler) | 4 | `TAG` |
-| `pdv: ...` (printed by the code of `P2`) | 5 | `PDV` |
-| `api: 0x<status>` (a ThreadX call refused the request) | 0 | `API` |
-| `done` (the case ran to the end) | 0 | `MISSED` |
-| `invalid: <why>` (a precondition does not hold, for example the blocks are not adjacent) | 6 | `INVALID` |
-| anything else, including a trap outside the pools | other | `CRASH` |
+The thirteen cases are the programs `c01.c` to `c13.c` in `software/threadx/faults/`, with `fault.h` for what they share. Each does the injection of the table of Stage 4 in `tx_application_define`, on a pool of 4 blocks of 12 bytes (1 block for C10 and C13). The injected access is a `volatile` load or store at an address computed as an integer, with the value `0x5A5A5A5A` (the byte `0x5A` for C3 and C4), and `expect 0x<address>` is printed just before it, in the format of the `tag:` line of the trap handler. C13 takes `k` from `-DK=<k>`.
 
 The cases:
 
@@ -461,10 +448,39 @@ The cases:
 | C10 | in a pool of one block: allocate `p`, release, allocate `q`, release `p` | `p` |
 | C11 | release of `p0 + 4` | `p0 + 4` |
 | C12 | release of the address of a stack array | the address of the array |
-| C13(`k`) | in a pool of one block, `k` rounds, then word store to the old `p`; `k` is `-DK=<k>`, 1 to 31 | `p` |
+| C13(`k`) | in a pool of one block, `k` rounds, then word store to the old `p` | `p` |
 
-Two details of the build for the later hardware configurations: the blocks must be adjacent whatever the pointer tags are, so `adjacent()` compares addresses with bits 25 to 22 cleared; and `expect` prints the address with the pointer tag, as the trap handler prints `mtval`.
+How a case ends, which `fault-run.sh` will turn into the outcome:
 
-Checks made, none of them a run: all thirteen programs build without a warning for `p0` and for `p1` (26 ELFs), and in the disassembly of `p0` the injected access is there with the expected base and offset: the word store at `12(p0)` in C1 and C2, at `-4(p0)` in C5 and C8, the byte store at `16(p0)` in C3 and at `10(p0)` in C4, the load at `0(p0)` in C6, the word store at `0(p0)` in C7 and C13. C9 calls `_tx_block_release` twice under `p0` and `_txe_block_release` twice under `p1`.
+| Last output | Exit code | Outcome |
+|---|---|---|
+| `tag: ...` from the trap handler | 4 | `TAG` |
+| `pdv: ...` from `P2` | 5 | `PDV` |
+| `api: 0x<status>`, a ThreadX call refused | 0 | `API` |
+| `done`, the case ran to the end | 0 | `MISSED` |
+| `invalid: <why>`, a precondition fails | 6 | `INVALID` |
+| anything else | other | `CRASH` |
 
-Still to do for item 6: the five workloads and `timing.h`, and the prediction file `results/faults-expected.csv`.
+The cases are built, not run: no case may run before the predictions are committed. All of them build without a warning for `p0` and `p1`, and the disassembly of `p0` shows each injected access with the expected base and offset.
+
+## Stage 0, item 6, part 2: the predictions (2027-01-01)
+
+`results/faults-expected.csv` has a row for each case (C13 for each `k`, 43 rows) with the columns `case,P0,P1,P2,P3,PA,PB,reason`. `P3`, `PA` and `PB` are copied from the table of Stage 4 and checked against it by a script. `P0`, `P1` and `P2` are my predictions from the ThreadX source and the design of `P2`, made before any case ran:
+
+| Case | `P0` | `P1` | `P2` | Why |
+|---|---|---|---|---|
+| C1 | `MISSED` | `MISSED` | `PDV` | allocate takes the block and never follows the damaged link; `P2` checks the code of the free head |
+| C2 | `CRASH` | `CRASH` | `PDV` | release reads through the damaged owner word `0x5A5A5A5A`; `P2` checks the code |
+| C3 | `MISSED` | `MISSED` | `MISSED` | a store into the next allocated block is a legal access |
+| C4 | `MISSED` | `MISSED` | `MISSED` | the byte is inside the block rounded to 12 bytes |
+| C5 | `CRASH` | `CRASH` | `PDV` | as C2, with the owner word of `p0` |
+| C6 | `MISSED` | `MISSED` | `MISSED` | a load from a free block is legal without tags |
+| C7 | `MISSED` | `MISSED` | `MISSED` | a store into the payload of a free block is legal without tags |
+| C8 | `MISSED` | `MISSED` | `PDV` | as C1: the damaged link is not followed; `P2` checks it |
+| C9 | `MISSED` | `API` | `API` | `P0` (unsure) takes the link word as a pool; `P1` finds a wrong pool id; `P2` finds that the owner word is not the pool |
+| C10 | `MISSED` | `MISSED` | `MISSED` | `p` and `q` are the same block, so the release looks valid |
+| C11 | `CRASH` | `API` | `API` | `P0` (unsure) reads payload word 0 as a pool; `P1` refuses the null pool; `P2` finds no block start |
+| C12 | `CRASH` | `API` | `API` | `P0` (unsure) reads the word before the array as a pool; `P1` finds a wrong pool id; `P2` finds no pool |
+| C13(`k`), every `k` | `MISSED` | `MISSED` | `MISSED` | a store into the payload is legal; the code words are not touched |
+
+All `CRASH` cells assume that the core turns a bus error into an access fault.
