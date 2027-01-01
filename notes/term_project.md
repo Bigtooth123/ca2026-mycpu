@@ -427,3 +427,44 @@ diff <(grep -v '^cycles=' build/threadx/p0/pdvdemo.out) <(grep -v '^cycles=' bui
 ```
 
 Not done yet for this item: `make test-all` and `make -C 5-soc act4`, which the spec requires to still pass.
+
+## Stage 0, item 6, part 1: the fault cases (2027-01-01)
+
+The thirteen fault cases are written as programs in `software/threadx/faults/`: `c01.c` to `c13.c`, and `fault.h` with what they share. They are built and not run: no fault case may run before `results/faults-expected.csv` is committed.
+
+Each case is the injection of the table of Stage 4, done in `tx_application_define` on a pool of 4 blocks of 12 bytes (1 block for C10 and C13). The injected access is a `volatile` load or store at an address computed as an integer, with the value `0x5A5A5A5A` (the byte `0x5A` for C3 and C4), and the case prints `expect 0x<address>` just before it, in the format of the `tag:` line of the trap handler.
+
+How a case ends, which `fault-run.sh` will turn into the outcome of the spec:
+
+| Last output | Exit code | Outcome |
+|---|---|---|
+| `tag: ...` (printed by the trap handler) | 4 | `TAG` |
+| `pdv: ...` (printed by the code of `P2`) | 5 | `PDV` |
+| `api: 0x<status>` (a ThreadX call refused the request) | 0 | `API` |
+| `done` (the case ran to the end) | 0 | `MISSED` |
+| `invalid: <why>` (a precondition does not hold, for example the blocks are not adjacent) | 6 | `INVALID` |
+| anything else, including a trap outside the pools | other | `CRASH` |
+
+The cases:
+
+| Case | Injected access | Address printed by `expect` |
+|---|---|---|
+| C1 | word store, then allocate | `p0 + 12` |
+| C2 | word store, then release `p1` | `p0 + 12` |
+| C3 | byte store | `p0 + stride` |
+| C4 | byte store in a pool of 10-byte blocks (the kernel rounds them to 12, checked) | `p0 + 10` |
+| C5 | word store, then release `p0` | `p0 - 4` |
+| C6 | release `p0`, then word load | `p0` |
+| C7 | release `p0`, then word store | `p0` |
+| C8 | release `p0`, word store, then allocate | `p0 - 4` |
+| C9 | second release of `p0` | `p0` |
+| C10 | in a pool of one block: allocate `p`, release, allocate `q`, release `p` | `p` |
+| C11 | release of `p0 + 4` | `p0 + 4` |
+| C12 | release of the address of a stack array | the address of the array |
+| C13(`k`) | in a pool of one block, `k` rounds, then word store to the old `p`; `k` is `-DK=<k>`, 1 to 31 | `p` |
+
+Two details of the build for the later hardware configurations: the blocks must be adjacent whatever the pointer tags are, so `adjacent()` compares addresses with bits 25 to 22 cleared; and `expect` prints the address with the pointer tag, as the trap handler prints `mtval`.
+
+Checks made, none of them a run: all thirteen programs build without a warning for `p0` and for `p1` (26 ELFs), and in the disassembly of `p0` the injected access is there with the expected base and offset: the word store at `12(p0)` in C1 and C2, at `-4(p0)` in C5 and C8, the byte store at `16(p0)` in C3 and at `10(p0)` in C4, the load at `0(p0)` in C6, the word store at `0(p0)` in C7 and C13. C9 calls `_tx_block_release` twice under `p0` and `_txe_block_release` twice under `p1`.
+
+Still to do for item 6: the five workloads and `timing.h`, and the prediction file `results/faults-expected.csv`.
