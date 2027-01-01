@@ -265,6 +265,7 @@ TX_CROSS    ?= $(or $(RISCV),$(HOME)/riscv/toolchain)/bin/riscv-none-elf-
 TX_SRC      := $(BUILD)/threadx/src
 TX_OUT      := $(BUILD)/threadx/$(CONFIG)
 TX_BOARD    := $(ROOT)/software/threadx/mycpu
+TX_PROGS    := $(ROOT)/software/threadx/programs
 TX_DEFS_p0  := -DTX_DISABLE_ERROR_CHECKING
 TX_DEFS_p1  := -DTX_ENABLE_STACK_CHECKING
 TX_CFLAGS   := -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -nostdinc -static -std=gnu11 \
@@ -272,10 +273,11 @@ TX_CFLAGS   := -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -nos
                -I$(TX_SRC)/common/inc -I$(TX_SRC)/ports/risc-v32/gnu/inc -I$(TX_BOARD)
 
 # program (without .c): the line it prints when it passes
-TX_PROGRAMS     := boot_test thread_test pool_test
+TX_PROGRAMS     := boot_test thread_test pool_test pdvdemo
 TX_EXPECT_boot_test   := boot ok
 TX_EXPECT_thread_test := thread ok
 TX_EXPECT_pool_test   := pool ok
+TX_EXPECT_pdvdemo     := ok
 
 TX_KERNEL := $(patsubst $(TX_SRC)/common/src/%.c,$(TX_OUT)/kernel/%.o,$(wildcard $(TX_SRC)/common/src/*.c))
 # the port's own tx_initialize_low_level.S is replaced by the board's
@@ -288,6 +290,8 @@ $(TX_OUT)/kernel/%.o: $(TX_SRC)/common/src/%.c
 $(TX_OUT)/port/%.o: $(TX_SRC)/ports/risc-v32/gnu/src/%.S
 	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
 $(TX_OUT)/board/%.o: $(TX_BOARD)/%.c
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
+$(TX_OUT)/board/%.o: $(TX_PROGS)/%.c
 	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
 $(TX_OUT)/board/%.o: $(TX_BOARD)/%.S
 	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@

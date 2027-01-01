@@ -379,3 +379,51 @@ What goes into each ELF (every source file becomes one `.o` in `build/threadx/<c
 * A program passes when the model exits with 0 and prints its line (`boot ok`, `thread ok`, `pool ok`). A second run rebuilds nothing.
 * Results: `p0` boot_test 131, thread_test 56,494, pool_test 15,687 cycles; `p1` 131, 57,364, 15,957 cycles; all six pass. The earlier numbers (56,782 and 15,923) came from a build without `-DTX_DISABLE_ERROR_CHECKING`, so they are not comparable with `p0`.
 * `make -C 5-soc test-programs` still passes (24 programs). `threadx-faults`, `threadx-bench` and `pdvdemo` as the test are still to do.
+
+## Stage 0, item 5: pdvdemo (2027-01-01)
+
+`software/threadx/programs/pdvdemo.c` is built and run with the other check programs by `make -C 5-soc threadx-test CONFIG=<c>`. It passes when the model exits with 0 and prints the line `ok`. Only thread 0 prints, and the threads run at priority 2 without time slicing, so a switch happens only when a thread blocks or calls `tx_thread_relinquish`; the output does not depend on how they interleave.
+
+The three pools, all made with `POOL_ARRAY` in `.pools` (which ends at `0x80100810`):
+
+| Pool | Blocks | Block size | Stride | Address | Used by |
+|---|---|---|---|---|---|
+| `a` | 64 | 12 bytes | 16 | `0x80100000` | plain traffic |
+| `b` | 32 | 28 bytes | 32 | `0x80100400` | plain traffic |
+| `c` | 1 | 12 bytes | 16 | `0x80100800` | hand-off, timeout, abort |
+
+The four phases, stepped by thread 0 through a shared `phase` variable:
+
+| Phase | Threads | What is done | What is checked |
+|---|---|---|---|
+| 1. Plain traffic | 0, 1, 2 | 20 rounds on pool a (8 blocks at a time) and pool b (4 at a time): allocate, fill with a pattern of thread, round, block and byte, yield, verify, release | each block lies in its pool at the stride; every pattern is intact; all blocks are free afterwards |
+| 2. Hand-off | 1, 2 | pass the only block of pool c back and forth; the holder releases only when `tx_thread_info_get` shows the other thread in `TX_BLOCK_MEMORY` | after each release the pool still has 0 free blocks, so the block went to the waiter and not to the free list; 100 hand-offs are counted |
+| 3. Timeout | 0 | holds the block of pool c and allocates again with a wait of 2 ticks | the call returns `TX_NO_MEMORY` after at least 2 ticks |
+| 4. Abort | 0, 1 | thread 1 allocates from pool c without a time limit; thread 0 waits until it is in `TX_BLOCK_MEMORY` and calls `tx_thread_wait_abort` | the call of thread 1 returns `TX_WAIT_ABORTED` |
+
+After phase 2 both threads wind down: one more block goes to the waiter (not counted) and the last release puts it on the free list. At the end all three pools must have all their blocks free.
+
+Output, the same in every configuration:
+
+```
+pools ok
+handoffs 100
+timeout ok
+abort ok
+ok
+```
+
+Results on the T5 model (`build/t5-forward/Vsim`):
+
+| Configuration | Flag | Exit | Cycles | Instructions | Output |
+|---|---|---|---|---|---|
+| `p0` | `TX_DISABLE_ERROR_CHECKING` | 0 | 718,687 | 340,923 | as above |
+| `p1` | `TX_ENABLE_STACK_CHECKING` | 0 | 822,835 | 385,999 | identical to `p0` |
+
+The outputs are compared without the `cycles=` line that the model prints itself:
+
+```
+diff <(grep -v '^cycles=' build/threadx/p0/pdvdemo.out) <(grep -v '^cycles=' build/threadx/p1/pdvdemo.out)
+```
+
+Not done yet for this item: `make test-all` and `make -C 5-soc act4`, which the spec requires to still pass.
