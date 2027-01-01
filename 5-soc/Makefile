@@ -247,3 +247,76 @@ ifeq ($(SDL),1)
 else
 	@MAX_CYCLES=$(MAX_CYCLES) $(PHONE_CHECK) boot $(OUT)/Vsim $(PHONE_LIVE_ELF) $(OUT)/phone
 endif
+
+# ---------------------------------------------------------------------------
+# ThreadX on MyCPU (term project): make threadx-test CONFIG=<c>
+# builds the kernel copy in build/threadx/src with the board support of software/threadx/mycpu/ and
+# runs every check program on this model; the files go to build/threadx/<c>/.
+
+THREADX_CONFIGS := p0 p1
+CONFIG          ?= p0
+ifneq ($(filter threadx-%,$(MAKECMDGOALS)),)
+ifneq ($(words $(CONFIG))$(filter-out $(THREADX_CONFIGS),$(CONFIG)),1)
+$(error CONFIG must be one of: $(THREADX_CONFIGS); not '$(CONFIG)')
+endif
+endif
+
+TX_CROSS    ?= $(or $(RISCV),$(HOME)/riscv/toolchain)/bin/riscv-none-elf-
+TX_SRC      := $(BUILD)/threadx/src
+TX_OUT      := $(BUILD)/threadx/$(CONFIG)
+TX_BOARD    := $(ROOT)/software/threadx/mycpu
+TX_DEFS_p0  := -DTX_DISABLE_ERROR_CHECKING
+TX_DEFS_p1  := -DTX_ENABLE_STACK_CHECKING
+TX_CFLAGS   := -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -nostdinc -static -std=gnu11 \
+               -Wall -MMD -MP -DMYCPU $(TX_DEFS_$(CONFIG)) -isystem $(ROOT)/software/runtime/include \
+               -I$(TX_SRC)/common/inc -I$(TX_SRC)/ports/risc-v32/gnu/inc -I$(TX_BOARD)
+
+# program (without .c): the line it prints when it passes
+TX_PROGRAMS     := boot_test thread_test pool_test
+TX_EXPECT_boot_test   := boot ok
+TX_EXPECT_thread_test := thread ok
+TX_EXPECT_pool_test   := pool ok
+
+TX_KERNEL := $(patsubst $(TX_SRC)/common/src/%.c,$(TX_OUT)/kernel/%.o,$(wildcard $(TX_SRC)/common/src/*.c))
+# the port's own tx_initialize_low_level.S is replaced by the board's
+TX_PORT   := $(patsubst $(TX_SRC)/ports/risc-v32/gnu/src/%.S,$(TX_OUT)/port/%.o,\
+             $(filter-out %/tx_initialize_low_level.S,$(wildcard $(TX_SRC)/ports/risc-v32/gnu/src/*.S)))
+TX_BOARD_OBJS := $(addprefix $(TX_OUT)/board/,start.o timer.o trap.o board.o tx_initialize_low_level.o)
+
+$(TX_OUT)/kernel/%.o: $(TX_SRC)/common/src/%.c
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
+$(TX_OUT)/port/%.o: $(TX_SRC)/ports/risc-v32/gnu/src/%.S
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
+$(TX_OUT)/board/%.o: $(TX_BOARD)/%.c
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
+$(TX_OUT)/board/%.o: $(TX_BOARD)/%.S
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -c $< -o $@
+
+# boot_test needs no kernel; the others link the kernel, the port and the board
+$(TX_OUT)/boot_test.elf: $(TX_OUT)/board/start.o $(TX_OUT)/board/boot_test.o $(TX_BOARD)/link.ld
+	$(TX_CROSS)gcc $(TX_CFLAGS) -Wl,--no-warn-rwx-segments -T $(TX_BOARD)/link.ld $(wordlist 1,2,$^) -o $@ -lgcc
+$(TX_OUT)/%.elf: $(TX_OUT)/board/%.o $(TX_KERNEL) $(TX_PORT) $(TX_BOARD_OBJS) $(TX_BOARD)/link.ld
+	$(TX_CROSS)gcc $(TX_CFLAGS) -Wl,--no-warn-rwx-segments -T $(TX_BOARD)/link.ld $(filter %.o,$^) -o $@ -lgcc
+
+-include $(wildcard $(TX_OUT)/*/*.d)
+# make would delete the objects it reaches through the %.elf rule
+.SECONDARY: $(TX_KERNEL) $(TX_PORT) $(TX_BOARD_OBJS) \
+            $(addprefix $(TX_OUT)/board/,$(addsuffix .o,$(TX_PROGRAMS)))
+
+# The kernel copy is made once; objects are found after it exists, so the run is a second make.
+$(TX_SRC)/common/inc/tx_api.h:
+	@$(MAKE) --no-print-directory -C $(ROOT) threadx-src BUILD=$(BUILD)
+
+.PHONY: threadx-test threadx-run
+threadx-test: verilator $(TX_SRC)/common/inc/tx_api.h
+	@test -x $(TX_CROSS)gcc || { echo "no RISC-V compiler at $(TX_CROSS)gcc" >&2; exit 1; }
+	@$(MAKE) --no-print-directory threadx-run CONFIG=$(CONFIG)
+
+threadx-run: $(addprefix $(TX_OUT)/,$(addsuffix .elf,$(TX_PROGRAMS)))
+	@fail=0; \
+	$(foreach p,$(TX_PROGRAMS),\
+	    $(OUT)/Vsim +elf=$(TX_OUT)/$(p).elf +max-cycles=$(MAX_CYCLES) > $(TX_OUT)/$(p).out 2>&1; rc=$$?; \
+	    if [ $$rc -eq 0 ] && grep -qx '$(TX_EXPECT_$(p))' $(TX_OUT)/$(p).out; then \
+	        echo "  PASS    $(CONFIG) $(p): $$(grep -o 'cycles=[0-9]*' $(TX_OUT)/$(p).out)"; \
+	    else echo "  FAIL    $(CONFIG) $(p) (exit $$rc)"; fail=1; fi;) \
+	exit $$fail
