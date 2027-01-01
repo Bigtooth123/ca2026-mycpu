@@ -324,3 +324,42 @@ threadx-run: $(addprefix $(TX_OUT)/,$(addsuffix .elf,$(TX_PROGRAMS)))
 	        echo "  PASS    $(CONFIG) $(p): $$(grep -o 'cycles=[0-9]*' $(TX_OUT)/$(p).out)"; \
 	    else echo "  FAIL    $(CONFIG) $(p) (exit $$rc)"; fail=1; fi;) \
 	exit $$fail
+
+# The fault cases (threadx-faults) and the bp_walk measurement (threadx-bench). The cases are run only
+# after results/faults-expected.csv is committed: the predictions come before the runs.
+TX_FAULTS     := $(ROOT)/software/threadx/faults
+TX_FAULT_K    := $(shell seq 1 31)
+TX_FAULT_ELFS := $(foreach n,01 02 03 04 05 06 07 08 09 10 11 12,$(TX_OUT)/faults/c$(n).elf) \
+                 $(foreach k,$(TX_FAULT_K),$(TX_OUT)/faults/c13_k$(k).elf)
+
+$(TX_OUT)/faults/c13_k%.o: $(TX_FAULTS)/c13.c
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -I$(TX_FAULTS) -DK=$* -c $< -o $@
+$(TX_OUT)/faults/%.o: $(TX_FAULTS)/%.c
+	@mkdir -p $(@D) && $(TX_CROSS)gcc $(TX_CFLAGS) -I$(TX_FAULTS) -c $< -o $@
+$(TX_OUT)/faults/%.elf: $(TX_OUT)/faults/%.o $(TX_KERNEL) $(TX_PORT) $(TX_BOARD_OBJS) $(TX_BOARD)/link.ld
+	$(TX_CROSS)gcc $(TX_CFLAGS) -Wl,--no-warn-rwx-segments -T $(TX_BOARD)/link.ld $(filter %.o,$^) -o $@ -lgcc
+
+.SECONDARY: $(patsubst %.elf,%.o,$(TX_FAULT_ELFS))
+
+.PHONY: threadx-faults threadx-faults-run threadx-bench threadx-bench-run
+threadx-faults: verilator $(TX_SRC)/common/inc/tx_api.h
+	@git -C $(ROOT) ls-files --error-unmatch results/faults-expected.csv >/dev/null 2>&1 \
+	    && git -C $(ROOT) diff --quiet HEAD -- results/faults-expected.csv \
+	    || { echo "commit results/faults-expected.csv before the fault cases run" >&2; exit 1; }
+	@$(MAKE) --no-print-directory threadx-faults-run CONFIG=$(CONFIG)
+
+threadx-faults-run: $(TX_FAULT_ELFS)
+	@mkdir -p $(ROOT)/results
+	@for e in $(TX_FAULT_ELFS); do MAX_CYCLES=$(MAX_CYCLES) $(ROOT)/scripts/fault-run.sh run $(OUT)/Vsim $$e $(CONFIG); done \
+	    > $(TX_OUT)/faults.rows
+	@$(ROOT)/scripts/fault-run.sh merge $(TX_OUT)/faults.rows $(ROOT)/results/faults.csv
+	@$(ROOT)/scripts/fault-run.sh compare $(ROOT)/results/faults.csv $(ROOT)/results/faults-expected.csv $(CONFIG)
+
+threadx-bench: verilator $(TX_SRC)/common/inc/tx_api.h
+	@$(MAKE) --no-print-directory threadx-bench-run CONFIG=$(CONFIG)
+
+threadx-bench-run: $(TX_OUT)/bp_walk.elf
+	@$(OUT)/Vsim +elf=$< +max-cycles=$(MAX_CYCLES) +retire-log=$(TX_OUT)/bp_walk.log > $(TX_OUT)/bp_walk.out 2>&1; rc=$$?; \
+	grep -qx 'bp_walk ok' $(TX_OUT)/bp_walk.out && [ $$rc -eq 0 ] || { echo "  FAIL    $(CONFIG) bp_walk (exit $$rc)"; exit 1; }; \
+	echo "  PASS    $(CONFIG) bp_walk: $$(grep -o 'cycles=[0-9]*' $(TX_OUT)/bp_walk.out)"; \
+	python3 -I $(ROOT)/scripts/walk-check.py $(TX_OUT)/bp_walk.log

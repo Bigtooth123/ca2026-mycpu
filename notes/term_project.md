@@ -510,3 +510,40 @@ Results on the T5 model, all runs complete and print `ok`:
 | `bp_jitter` | 1,667 to 1,830 cycles, jitter 163, 0 missed | 2,069 to 2,207 cycles, jitter 138, 0 missed |
 
 Two runs of `bp_walk` give the same marker lines in the retire log. `scripts/analyze.py` and the `threadx-bench` target are still to do, as is the run with `RAM_WAIT=2`, which needs `notes/t5-q2.md` first.
+
+What `bp_jitter` measures, for the thread of priority 1 that sleeps until its next release:
+
+```
+time ------------------------------------------------------------>
+
+thread  asleep ...........|  ready  |  job running  |  asleep ...
+                          ^         ^               ^
+                      deadline   thread starts   mtime is read
+                          |<------- one sample ----->|
+```
+
+The deadline is the `mtimecmp` value at which the waking tick is due (`hwtimer_deadline`). The delay varies because `allocate` and `release` of the thread of priority 3 switch interrupts off for a moment.
+
+## Stage 0, item 7: the runs for P0 and P1 (2027-01-01)
+
+`results/faults-expected.csv` was committed before the first run, and `make -C 5-soc threadx-faults` refuses to run when it is not. The new pieces:
+
+| Piece | What it does |
+|---|---|
+| `threadx-faults` (`5-soc/Makefile`) | builds the 12 cases and the 31 builds of C13 (`-DK=<k>`) and runs each on `Vsim` through `scripts/fault-run.sh`; the rows go to `results/faults.csv` and are compared with the predictions |
+| `threadx-bench` | builds and runs `bp_walk` with `+retire-log`, then `scripts/walk-check.py` checks every window |
+| `scripts/fault-run.sh` | `run` turns the exit code and the last line of one case into the outcome (`TAG` needs the address that `expect` printed and mcause 7, 5 for the load of C6), `merge` replaces the rows of a configuration, `compare` lists the cells that differ from the predictions |
+| `scripts/walk-check.py` | each window of the retire log must hold 64 next-pointer loads, 384 payload loads and 384 stores in `.pools` |
+
+| | `p0` | `p1` |
+|---|---|---|
+| cases run | 43 | 43 |
+| `MISSED` | 39 | 38 |
+| `API` | 0 | 3 (C9, C11, C12: `TX_PTR_ERROR`, `api: 0x3`) |
+| `CRASH` | 4 (C2, C5, C11, C12) | 2 (C2, C5) |
+| as predicted | 43 of 43 | 43 of 43 |
+| `bp_walk` | 1,000 windows of 4,231 to 4,233 cycles, 0 with a wrong count; 4,500,984 cycles | same windows; 4,502,909 cycles |
+
+The two crashes of `p1` and the four of `p0` end in `trap:` and exit 63, as predicted. Their mcause is 4 (load address misaligned) for C2, C5 and C12, because the address read from the corrupted word is not a multiple of 4, and 5 (load access fault) for C11. A `compare` run against a file with the outcomes changed lists the differences, so the 43 of 43 is not a check that cannot fail.
+
+`make test-all` (five tasks: 116, 141, 44, 60 and 70 tests, none failed) and `make -C 5-soc act4` (101 tests in 10 suites) both pass after the changes of items 3 to 7, and `pdvdemo` prints the same under `p0` and `p1`, so the pass conditions of Stage 0 hold.
