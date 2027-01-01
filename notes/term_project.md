@@ -358,12 +358,24 @@ Results:
 * A pool of 2,000 blocks (32,000 bytes) is rejected at link time with `the pools exceed 16 KiB`, so a pool that does not fit cannot be built.
 * The multiple-of-16 rule is checked only for the 64x12 pool of `pool_test.c`; the check that `tx_block_pool_create` returns `TX_SIZE_ERROR` for a bad start, stride or range belongs to the kernel patch of Stage 1.
 
-## Stage 0, item 7 (first part): the build rule (2026-12-31)
+## Stage 0, build rule for items 3 and 4 (2026-12-31)
 
-Until now I built the check programs of items 3 and 4 with a throwaway script outside the repository. It is replaced by the rule that the spec names as the only entry point: `make -C 5-soc threadx-test CONFIG=<c>`.
+The check programs of items 3 and 4 were first built with a throwaway script outside the repository. The rule that replaces it is the one the spec names as the only entry point: `make -C 5-soc threadx-test CONFIG=<c>`. It is at the end of `5-soc/Makefile`.
 
-* The rule is at the end of `5-soc/Makefile`. It needs the model (`verilator`) and the kernel copy, which `make threadx-src` makes once, and then compiles the kernel, the port without its own `tx_initialize_low_level.S`, and the board support of `software/threadx/mycpu/` into `build/threadx/<c>/`. It links each program with `link.ld` and runs it on `build/t5-forward/Vsim`.
-* `CONFIG=p0` adds `-DTX_DISABLE_ERROR_CHECKING` and `CONFIG=p1` adds `-DTX_ENABLE_STACK_CHECKING`; any other value stops with an error. The compiler comes from `RISCV` (default `$HOME/riscv/toolchain`).
+Two things are built separately:
+
+* `Vsim`, the model of the SoC. The Chisel design becomes `SimTop.sv`, Verilator turns it into C++ and `g++` builds it together with `sim/main.cpp` into `build/t5-forward/Vsim`, a program for the host. SimCtrl is a device inside this model. `Vsim` is built once and only rebuilt when the hardware changes.
+* One ELF per check program, built with `riscv-none-elf-gcc` (from `RISCV`, default `$HOME/riscv/toolchain`). There is no operating system to load a kernel, so the kernel, the port, the board support and the program are linked into that one ELF, and `Vsim +elf=<file>` runs it.
+
+What goes into each ELF (every source file becomes one `.o` in `build/threadx/<c>/`):
+
+* kernel: `build/threadx/src/common/src/*.c`, 185 files, ThreadX itself. The copy comes from `make threadx-src`, made once.
+* port: `build/threadx/src/ports/risc-v32/gnu/src/*.S`, the assembly that switches threads and enters and leaves interrupts. The port's own `tx_initialize_low_level.S` is left out: it is written for the QEMU board (PLIC, UART), and `software/threadx/mycpu/` has one for MyCPU. Linking both would define the same symbols twice.
+* board support and programs: `start.S`, `timer.c`, `trap.c`, `board.c`, `tx_initialize_low_level.S` and the program (`boot_test.c`, `thread_test.c`, `pool_test.c`) from `software/threadx/mycpu/`. `boot_test` needs no kernel and links only `start.S` and itself.
+
+`link.ld` decides where each part goes (`_start` at `0x8000_0000`, `.pools` at `0x8010_0000`).
+
+* `CONFIG=p0` adds `-DTX_DISABLE_ERROR_CHECKING` and `CONFIG=p1` adds `-DTX_ENABLE_STACK_CHECKING`; any other value stops with an error.
 * A program passes when the model exits with 0 and prints its line (`boot ok`, `thread ok`, `pool ok`). A second run rebuilds nothing.
-* Results: `p0` boot_test 131, thread_test 56,494, pool_test 15,687 cycles; `p1` 131, 57,364, 15,957 cycles; all six pass. The cycle counts of the earlier runs (56,782 and 15,923) came from a build without `-DTX_DISABLE_ERROR_CHECKING`, so they differ from `p0` and are not comparable with it.
-* `make -C 5-soc test-programs` still passes (24 programs). `threadx-faults` and `threadx-bench`, and `pdvdemo` as the test, are still to do.
+* Results: `p0` boot_test 131, thread_test 56,494, pool_test 15,687 cycles; `p1` 131, 57,364, 15,957 cycles; all six pass. The earlier numbers (56,782 and 15,923) came from a build without `-DTX_DISABLE_ERROR_CHECKING`, so they are not comparable with `p0`.
+* `make -C 5-soc test-programs` still passes (24 programs). `threadx-faults`, `threadx-bench` and `pdvdemo` as the test are still to do.
