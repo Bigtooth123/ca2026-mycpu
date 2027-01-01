@@ -377,7 +377,7 @@ What goes into each ELF (every source file becomes one `.o` in `build/threadx/<c
 
 * `CONFIG=p0` adds `-DTX_DISABLE_ERROR_CHECKING` and `CONFIG=p1` adds `-DTX_ENABLE_STACK_CHECKING`; any other value stops with an error.
 * A program passes when the model exits with 0 and prints its line (`boot ok`, `thread ok`, `pool ok`). A second run rebuilds nothing.
-* Results: `p0` boot_test 131, thread_test 56,494, pool_test 15,687 cycles; `p1` 131, 57,364, 15,957 cycles; all six pass. The earlier numbers (56,782 and 15,923) came from a build without `-DTX_DISABLE_ERROR_CHECKING`, so they are not comparable with `p0`.
+* Results: `p0` boot_test 131, thread_test 56,540, pool_test 15,703 cycles; `p1` 131, 57,410, 15,973 cycles; all six pass (the trap handler reads `mtime` first since the workloads of item 6, which moved these counts by a few cycles). The earlier numbers (56,782 and 15,923) came from a build without `-DTX_DISABLE_ERROR_CHECKING`, so they are not comparable with `p0`.
 * `make -C 5-soc test-programs` still passes (24 programs). `threadx-faults`, `threadx-bench` and `pdvdemo` as the test are still to do.
 
 ## Stage 0, item 5: pdvdemo (2027-01-01)
@@ -417,8 +417,8 @@ Results on the T5 model (`build/t5-forward/Vsim`):
 
 | Configuration | Flag | Exit | Cycles | Instructions | Output |
 |---|---|---|---|---|---|
-| `p0` | `TX_DISABLE_ERROR_CHECKING` | 0 | 718,687 | 340,923 | as above |
-| `p1` | `TX_ENABLE_STACK_CHECKING` | 0 | 822,835 | 385,999 | identical to `p0` |
+| `p0` | `TX_DISABLE_ERROR_CHECKING` | 0 | 718,739 | 340,993 | as above |
+| `p1` | `TX_ENABLE_STACK_CHECKING` | 0 | 822,899 | 385,968 | identical to `p0` |
 
 The outputs are compared without the `cycles=` line that the model prints itself:
 
@@ -484,3 +484,29 @@ The cases are built, not run: no case may run before the predictions are committ
 | C13(`k`), every `k` | `MISSED` | `MISSED` | `MISSED` | a store into the payload is legal; the code words are not touched |
 
 All `CRASH` cells assume that the core turns a bus error into an access fault.
+
+## Stage 0, item 6, part 3: the workloads (2027-01-01)
+
+The five workloads are programs in `software/threadx/programs/`, built like the other check programs (`bp_walk`, `bp_api`, `bp_switch`, `bp_irq`, `bp_jitter`). `timing.h` holds what they share: the SimCtrl markers, the output helpers, the seed `0x1F2E3D4C` with an xorshift32 generator, the number of samples and the range of `bp_irq`. They are not in `TX_PROGRAMS`, because they measure and do not test; `threadx-bench` of item 7 will run them.
+
+| Workload | One sample | How it is taken |
+|---|---|---|
+| `bp_walk` | one traversal of 64 linked 28-byte nodes, 1,000 times | a window between the markers, interrupts off; a visit reads the next pointer and reads and rewrites six words; the visit count of 64 and the checksum `0xf46085a6` of the 384 seeded words (computed on the host with the same seed) are checked after each window |
+| `bp_api` | one allocate, and one release | two windows for each of the 1,000 rounds, allocate first, interrupts off |
+| `bp_switch` | one round of two equal-priority threads, each allocates, fills, releases and relinquishes | one window of thread 0 for each of the 10,000 rounds, which holds the work of thread 1 |
+| `bp_irq` | `mtime` read first in the trap handler minus the deadline in `mtimecmp` | 1,000 interrupts while a thread allocates and releases; the deadline of the next one is `mtime` plus 2,000 plus a random number below 1,024; the samples are printed after the run |
+| `bp_jitter` | `mtime` at the end of a job minus the deadline of the tick that released the thread | a thread of priority 1 is released every 2 ticks, 1,000 times, while a thread of priority 3 uses the pool; a sample above 20,000 cycles or a release with no sample counts as missed |
+
+Two changes in the board support, for `bp_irq` and `bp_jitter`: `timer.c` records the deadline of the tick it serves in `hwtimer_deadline`, and the trap handler of `trap.c` reads `mtime` as its first statement and calls `hwtimer_hook` with it when a workload has set one, in place of the tick. `bp_irq` sets the hook and moves `mtimecmp` to the maximum first, so that the first tick of the kernel, which is armed at start-up, does not fire as a sample (it did, as a first sample of 62,493 cycles).
+
+Results on the T5 model, all runs complete and print `ok`:
+
+| Workload | `p0` | `p1` |
+|---|---|---|
+| `bp_walk` | window of 4,231 or 4,233 cycles; 448 loads (64 next pointers and 384 payload words) and 384 stores in `.pools`, in every window; total 4,500,984 cycles | same window and counts; total 4,502,909 cycles |
+| `bp_api` | 307,288 cycles | 344,994 cycles |
+| `bp_switch` | 9,499,697 cycles | 14,331,013 cycles |
+| `bp_irq` | median 101, 99th percentile 142, maximum 144 cycles | median 100, 99th percentile 141, maximum 144 cycles |
+| `bp_jitter` | 1,667 to 1,830 cycles, jitter 163, 0 missed | 2,069 to 2,207 cycles, jitter 138, 0 missed |
+
+Two runs of `bp_walk` give the same marker lines in the retire log. `scripts/analyze.py` and the `threadx-bench` target are still to do, as is the run with `RAM_WAIT=2`, which needs `notes/t5-q2.md` first.

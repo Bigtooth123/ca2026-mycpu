@@ -28,6 +28,8 @@ static void mtimecmp_write(uint64_t value)
     MTIMECMP_LO = (uint32_t) value;
 }
 
+volatile uint32_t hwtimer_deadline;
+
 int hwtimer_init(void)
 {
     mtimecmp_write(mtime_read() + TX_TICK_CYCLES);
@@ -36,6 +38,7 @@ int hwtimer_init(void)
 
 int hwtimer_handler(void)
 {
+    hwtimer_deadline = MTIMECMP_LO;
     // Advance from the previous deadline, so trap latency does not add up.
     uint64_t next =
         ((uint64_t) MTIMECMP_HI << 32 | MTIMECMP_LO) + TX_TICK_CYCLES;

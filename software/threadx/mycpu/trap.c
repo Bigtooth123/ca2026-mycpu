@@ -10,6 +10,7 @@
 #define POOLS_START 0x80100000u
 #define POOLS_END 0x80104000u
 #define RAM_END 0x84000000u
+#define MTIME_LO (*(volatile uint32_t *) 0x0200bff8u)
 
 extern void _tx_timer_interrupt(void);
 
@@ -67,9 +68,17 @@ static int in_pools(uint32_t mtval)
     return phys >= POOLS_START && phys < POOLS_END;
 }
 
+void (*hwtimer_hook)(uint32_t now);
+
 void trap_handler(uint32_t mcause, uint32_t mepc, uint32_t mtval)
 {
+    uint32_t now = MTIME_LO;  // read first, for bp_irq
+
     if (mcause == MCAUSE_MTI) {
+        if (hwtimer_hook) {
+            hwtimer_hook(now);
+            return;
+        }
         hwtimer_handler();
         _tx_timer_interrupt();
         return;
